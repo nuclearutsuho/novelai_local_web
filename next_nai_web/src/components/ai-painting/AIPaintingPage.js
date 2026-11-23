@@ -1912,25 +1912,14 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, active = true, 
             if (previewParams.version_context && !previewParams.version_context.parent_version_id && previewItem.version) {
               previewParams.version_context = { ...previewParams.version_context, parent_version_id: previewItem.version.version_id };
             }
-            let applied = false;
-            try {
-              await applyOwnedPreview({ item: previewItem, checkOwner,
-                install: async (item, ownerCheck) => {
-                  applied = await inpaintWorkspaceRef.current.applyGeneratedPatch(item, ownerCheck);
-                  return applied;
-                },
-                acknowledge: item => {
-                  if (item.studioRequestId) apiClient.studioTasks.acknowledge(item.studioRequestId);
-                  if (item.studioDirectorReceipt) apiClient.studioDirectors.acknowledge(item.studioDirectorReceipt);
-                },
-              });
-            } finally {
-              // 预览不会进入受 Provider 管理的画廊；工作区完成图像加载后立即释放 Blob URL。
-              revokeObjectUrl(previewItem.objectUrlToRevoke);
-            }
-            if (!applied) {
-              throw createWorkspaceError('INPAINT_PREVIEW_LOAD_FAILED');
-            }
+            await applyOwnedPreview({ item: previewItem, checkOwner,
+              apply: (item, guard) => inpaintWorkspaceRef.current.applyGeneratedPatch(item, guard),
+              release: item => revokeObjectUrl(item.objectUrlToRevoke),
+              acknowledge: item => {
+                if (item.studioRequestId) apiClient.studioTasks.acknowledge(item.studioRequestId);
+                if (item.studioDirectorReceipt) apiClient.studioDirectors.acknowledge(item.studioDirectorReceipt);
+              },
+            });
 
             generatedPreviewCount += 1;
             if (!apiClient.isStudio() && previewIndex < previewCount - 1) {
@@ -1938,7 +1927,8 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, active = true, 
             }
           }
         } catch (error) {
-          await apiClient.cancelImageBatch(previewBatchId).catch(() => {});
+          // 换号后不以新身份取消原会话的任务。
+          if (isCurrent()) await apiClient.cancelImageBatch(previewBatchId).catch(() => {});
           throw error;
         } finally {
           setInpaintPreviewBatch({ active: false, current: 0, total: 0 });
