@@ -224,6 +224,7 @@ const paintingWorkspacezhCN = {
         "noiseSchedule": "噪声计划",
         "batchSize": "连续生成数量",
         "batchSizeHelp": "按顺序发起的单图请求数量；每次请求仅生成一张图像。",
+        "studioBatchSizeHelp": "最多 {count} 张，由 Studio 分批生成。",
         "extraConfiguration": "额外配置",
         "extraConfigurationWarning": "仅在了解这些参数的作用时修改。",
         "experimentalWarning": "实验功能可能影响生成稳定性。",

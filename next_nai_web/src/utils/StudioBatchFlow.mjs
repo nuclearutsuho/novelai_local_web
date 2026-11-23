@@ -1,7 +1,11 @@
+// 选取上限与实际派发共用，独立直连不进入 Studio 批量计划。
+export const MAX_STUDIO_BATCH_SIZE = 64;
+export const getGenerationBatchLimit = studio => studio ? MAX_STUDIO_BATCH_SIZE : 8;
+
 // 一次提交生成计划，Studio 后台分批；本地分项接收保持原版画廊行为。
 export async function runStudioBatch({ runner, batchId, count, paramsFor, generate, receive,
   onStatus = () => {}, onError = () => {}, isCurrent = () => true, release = () => {} }) {
-  const total = Math.min(64, Math.max(1, Math.trunc(Number(count)) || 1));
+  const total = Math.min(MAX_STUDIO_BATCH_SIZE, Math.max(1, Math.trunc(Number(count)) || 1));
   runner.beginBatch(batchId, total, { plan: true });
   const status = { active: true, current: 1, total, completed: 0, failed: 0, errors: [], waitingTime: 0 };
   const publish = () => { if (isCurrent()) onStatus({ ...status, errors: [...status.errors] }); };

@@ -2789,7 +2789,8 @@ const InpaintWorkspacePanel = forwardRef(({
                   border: '1px solid',
                   borderColor: alpha(theme.palette.divider, 0.2),
                   pointerEvents: 'auto',
-                  zIndex: 10,
+                  // 选框贴近画布边缘时，操作条可能和对比滑条重叠。按钮必须优先接收点击。
+                  zIndex: 13,
                   whiteSpace: 'nowrap',
                 }}
               >

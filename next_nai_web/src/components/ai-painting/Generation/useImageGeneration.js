@@ -3,7 +3,7 @@ import { generateImage } from './ImageGenerationService';
 import batchController from '../tools/BatchGeneration/BatchGenerationService';
 import apiClient from '@/utils/ApiClient';
 import { createClientId } from '@/utils/browserCapabilities.mjs';
-import { runStudioBatch } from '../../../utils/StudioBatchFlow.mjs';
+import { getGenerationBatchLimit, runStudioBatch } from '../../../utils/StudioBatchFlow.mjs';
 import { currentStorageScope } from '../../../utils/userStorage.mjs';
 import { revokeObjectUrl } from '../../../utils/mediaAssets.js';
 import {
@@ -125,7 +125,7 @@ const useImageGeneration = () => {
     if (batchIdRef.current || generatingRef.current) throw Object.assign(new Error('已有生成正在进行'), { code: 'STUDIO_TASK_PENDING' });
     const owner = currentStorageScope();
     batchOwnerRef.current = owner;
-    const batchSize = Math.min(apiClient.isStudio() ? 64 : 8, Math.max(1, Number.parseInt(params.batchSize, 10) || 1));
+    const batchSize = Math.min(getGenerationBatchLimit(apiClient.isStudio()), Math.max(1, Number.parseInt(params.batchSize, 10) || 1));
     const batchId = createClientId();
     batchIdRef.current = batchId;
     if (apiClient.isStudio() && !params.imageToImage?.directorTools?.active) {

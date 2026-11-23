@@ -5,6 +5,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
 import * as novelAIV5Params from '../../utils/novelAIV5Params.mjs';
+import * as studioBatchFlow from '../../../../utils/StudioBatchFlow.mjs';
 
 const require = createRequire(import.meta.url);
 const { transformSync } = require('next/dist/build/swc');
@@ -54,6 +55,7 @@ function createControls(file, initialProps) {
     './GenerationParameterBar': { __esModule: true, default: 'GenerationParameterBar' },
     './ExtraConfiguration': { __esModule: true, default: 'ExtraConfiguration' },
     '@/i18n/I18nProvider': { useI18n: () => ({ t: (key) => key }) },
+    '@/utils/StudioBatchFlow.mjs': studioBatchFlow,
     '../../utils/parameterMapping': parameterMapping,
     '../../utils/modelUtils': novelAIV5Params,
   };
@@ -210,6 +212,17 @@ test('切换模式保留范围内的步数和其他滑块，并继续响应拖�
   const width = findNode(panel.render(), (node) => node.type === 'TextField' && node.props.id.endsWith('-width'));
   width.props.onChange({ target: { value: '832' } });
   assert.deepEqual(inputChanges.at(-1), ['width', '832']);
+});
+
+test('批量滑杆在 Studio 模式可提交 64 张，官方直连仍是 8 张', () => {
+  for (const [isStudioMode, limit] of [[true, 64], [false, 8]]) {
+    const { openParameter, getParams } = createPanel({}, { isStudioMode });
+    const { props } = slider(openParameter('otherSettings'), 'batchSize');
+    assert.equal(props.max, limit);
+    assert.equal(props.marks.at(-1).value, limit);
+    props.onChange(limit);
+    assert.equal(getParams().batchSize, limit);
+  }
 });
 
 test('LockableSlider 的数值标签与圆点共同跟随外部值，桌面拖动仍回传新值', () => {

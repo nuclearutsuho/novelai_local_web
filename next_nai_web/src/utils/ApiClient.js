@@ -252,7 +252,16 @@ class ApiClient {
       prompt: String(prompt || '').trim(),
     });
     if (isPaintingModelAllowed(model)) searchParams.set('model', model);
-    return this.request(`${this.isStudio() ? '/studio/tags' : '/images/tags'}?${searchParams.toString()}`, { signal });
+    const result = await this.request(`${this.isStudio() ? '/studio/tags' : '/images/tags'}?${searchParams.toString()}`, { signal });
+    if (!Array.isArray(result?.tags)) throw new Error('TAG_SUGGESTIONS_INVALID');
+    // Studio 转发 tag / tag_name，补全组件统一使用 name；保留直连已有的译名。
+    const tags = result.tags.flatMap(row => {
+      const name = [row?.name, row?.tag, row?.tag_name].find(value => typeof value === 'string' && value.trim());
+      if (!name) return [];
+      const { translation, ...fields } = row;
+      return [{ ...fields, name: name.trim(), ...(typeof translation === 'string' ? { translation } : {}) }];
+    });
+    return { ...result, tags };
   }
 
   async getLocalSettings() {

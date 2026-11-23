@@ -1710,8 +1710,9 @@ const ParameterPanel = ({
           )}
 
           <BasicParameters
+              isStudioMode={apiClient.isStudio()}
               studioGenerationLimits={studioGenerationLimits}
-            resolutionAction={resolutionAction}
+              resolutionAction={resolutionAction}
               params={{ ...normalizeNovelAISmeaParams(params), isV4Model: isV4Model(params.model) }}
               handleParamChange={handleParamChange}
               handleSeedChange={handleSeedChange}

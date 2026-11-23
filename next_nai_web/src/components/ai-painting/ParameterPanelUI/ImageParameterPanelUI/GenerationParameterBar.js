@@ -12,6 +12,7 @@ import {
 import LockableSlider from '@/components/muiWrappers/LockableSlider';
 import ExtraConfiguration from './ExtraConfiguration';
 import { useI18n } from '@/i18n/I18nProvider';
+import { getGenerationBatchLimit } from '@/utils/StudioBatchFlow.mjs';
 
 const samplerOptions = [
   { value: 'k_euler', label: 'Euler' },
@@ -35,8 +36,9 @@ const noiseScheduleOptions = [
  * @param {object} props 当前参数、模型限制和现有参数修改回调。
  * @returns {React.ReactElement} 参数条及其编辑浮层。
  */
-export default function GenerationParameterBar({ params, maxSteps, isV5Medium, handleParamChange, handleSeedChange, handleClearSeed, handleSmeaChange, handleDynChange, handleResetParamsConfirm }) {
+export default function GenerationParameterBar({ params, isStudioMode, maxSteps, isV5Medium, handleParamChange, handleSeedChange, handleClearSeed, handleSmeaChange, handleDynChange, handleResetParamsConfirm }) {
   const { t } = useI18n();
+  const batchLimit = getGenerationBatchLimit(isStudioMode);
   const id = useId();
   const [editor, setEditor] = useState(null);
   const popoverAction = useRef(null);
@@ -194,9 +196,10 @@ export default function GenerationParameterBar({ params, maxSteps, isV5Medium, h
               </Select>
             </FormControl>}
             <LockableSlider
-              label={t('painting.workspace.parameters.batchSize')} value={params.batchSize} min={1} max={8} step={1}
-              onChange={value => handleParamChange('batchSize', value)} tooltip={t('painting.workspace.parameters.batchSizeHelp')}
-              marks={[{ value: 1, label: '1' }, { value: 4, label: '4' }, { value: 8, label: '8' }]}
+              label={t('painting.workspace.parameters.batchSize')} value={params.batchSize} min={1} max={batchLimit} step={1}
+              onChange={value => handleParamChange('batchSize', value)}
+              tooltip={t(`painting.workspace.parameters.${isStudioMode ? 'studioBatchSizeHelp' : 'batchSizeHelp'}`, { count: batchLimit })}
+              marks={[1, batchLimit / 2, batchLimit].map(value => ({ value, label: String(value) }))}
             />
             <ExtraConfiguration
               params={params}

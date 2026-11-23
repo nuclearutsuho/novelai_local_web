@@ -224,6 +224,7 @@ const paintingWorkspaceenUS = {
         "noiseSchedule": "Noise schedule",
         "batchSize": "Sequential image count",
         "batchSizeHelp": "Number of single-image requests sent in sequence; each request generates exactly one image.",
+        "studioBatchSizeHelp": "Up to {count} images. Studio schedules the batch for you.",
         "extraConfiguration": "Additional configuration",
         "extraConfigurationWarning": "Change these settings only if you understand their effects.",
         "experimentalWarning": "Experimental features may affect generation stability.",

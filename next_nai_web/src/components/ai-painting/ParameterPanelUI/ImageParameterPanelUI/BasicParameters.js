@@ -38,6 +38,7 @@ const largeSizePresets = [
 ];
 
 const BasicParameters = ({
+  isStudioMode = false,
   studioGenerationLimits = null,
   params,
   resolutionAction = null,
@@ -146,6 +147,7 @@ const BasicParameters = ({
   // 通过 Portal 移动控件位置，尺寸限制和所有参数修改仍由当前面板统一管理。
   const parameterBar = <GenerationParameterBar
     params={params}
+    isStudioMode={isStudioMode}
     maxSteps={maxSteps}
     isV5Medium={isV5Medium}
     handleParamChange={handleParamChange}

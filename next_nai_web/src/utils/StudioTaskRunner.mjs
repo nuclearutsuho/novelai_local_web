@@ -1,6 +1,7 @@
 // 提交前保留任务摘要；普通终态仅存本页内存，未完成任务和画布按存储适配器持久化。手动领取绝不重发生成。
 import { studioWorkspaceStore } from './StudioWorkspaceStore.mjs';
 import { isStudioRecoveryUnavailable, queryStudioStatus } from './StudioStatusQuery.mjs';
+import { MAX_STUDIO_BATCH_SIZE } from './StudioBatchFlow.mjs';
 export const PENDING_TASK_KEY = 'idlecloud.pending-task';
 export const BATCH_TASK_PREFIX = 'idlecloud.batch-task:';
 const failure = (code) => Object.assign(new Error(code), { code });
@@ -40,7 +41,7 @@ export class StudioTaskRunner {
 
   beginBatch(id, count = 1, { plan = false } = {}) {
     if (this.busy) throw failure('STUDIO_TASK_PENDING');
-    if (!Number.isInteger(count) || count < 1 || count > (plan ? 64 : 16)) throw failure('STUDIO_TASK_INVALID');
+    if (!Number.isInteger(count) || count < 1 || count > (plan ? MAX_STUDIO_BATCH_SIZE : 16)) throw failure('STUDIO_TASK_INVALID');
     let resolve, reject;
     const creation = new Promise((yes, no) => { resolve = yes; reject = no; });
     creation.catch(() => {});

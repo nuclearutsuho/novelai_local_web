@@ -113,15 +113,24 @@ test('标签请求使用 prompt 并只附加白名单模型', async (t) => {
   assert.equal(requests[1].url, '/api/images/tags?prompt=landscape');
 });
 
-test('Studio 标签补全使用联动接口并返回实际建议', async (t) => {
+test('Studio 标签补全把两种上游标签字段统一成可显示、可插入的名称', async (t) => {
   const client = new ApiClient();
   t.mock.method(client, 'isStudio', () => true);
   t.mock.method(client, 'request', async (path) => {
     assert.equal(path, '/studio/tags?prompt=blue+hair&model=nai-diffusion-4-5-full');
-    return { tags: [{ tag: 'blue hair' }] };
+    return { tags: [{ tag: 'blue hair', count: 25 }, { tag_name: 'blue sky' }, null, { tag: ' ' }] };
   });
   assert.deepEqual(await client.getPrompt(' blue hair ', 'nai-diffusion-4-5-full'),
-    { tags: [{ tag: 'blue hair' }] });
+    { tags: [{ tag: 'blue hair', count: 25, name: 'blue hair' }, { tag_name: 'blue sky', name: 'blue sky' }] });
+});
+
+test('标签补全保留已有译名，响应缺少标签列表时进入错误分支', async (t) => {
+  const client = new ApiClient();
+  let result = { tags: [{ name: 'blue hair', translation: '蓝发' }], upstream_status: 'unavailable' };
+  t.mock.method(client, 'request', async () => result);
+  assert.deepEqual(await client.getPrompt('blue'), result);
+  result = { upstream_status: 'unavailable' };
+  await assert.rejects(client.getPrompt('blue'), { message: 'TAG_SUGGESTIONS_INVALID' });
 });
 
 test('图库 Blob 上传保留原始字节和请求内容类型', async (t) => {
