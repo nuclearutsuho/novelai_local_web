@@ -31,7 +31,7 @@ const modelUtils = compile('./utils/modelUtils.js', {
   './novelAIReferenceParams.mjs': referenceParams,
 });
 
-function createPanel(overrides = {}, cached = {}) {
+function createPanel(overrides = {}, cached = {}, { isStudio = false } = {}) {
   const storage = new Map(Object.entries(cached));
   const writes = [];
   const slots = [];
@@ -87,7 +87,10 @@ function createPanel(overrides = {}, cached = {}) {
     './utils/versionWorkspace.mjs': versionWorkspace,
     './PromptEditor/novelAIImageTokenizer.mjs': promptTokenizer,
     './PromptEditor': { extractActiveContent: (value) => value, ExpandedPromptDialog: 'ExpandedPromptDialog' },
-    '../../utils/ApiClient': { __esModule: true, default: { getRandomPromptConfig: async () => ({ enabled: false }) } },
+    '../../utils/ApiClient': { __esModule: true, default: {
+      isStudio: () => isStudio,
+      getRandomPromptConfig: async () => ({ enabled: false }),
+    } },
     '@/utils/userStorage.mjs': { userStorage: {
       getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => { storage.set(key, value); writes.push(key); },
@@ -132,6 +135,14 @@ function elements(tree, type) {
   const children = React.Children.toArray(tree?.props?.children);
   return [tree?.type === type ? tree : null, ...children.flatMap((child) => elements(child, type))].filter(Boolean);
 }
+
+test('参数面板将 API 连接模式传给批量张数控件', () => {
+  for (const isStudio of [true, false]) {
+    const tree = createPanel({}, {}, { isStudio }).render();
+    const [basic] = elements(tree, './ParameterPanelUI/ImageParameterPanelUI/BasicParameters');
+    assert.equal(basic.props.isStudioMode, isStudio);
+  }
+});
 
 test('历史版本恢复后 V4 精确角色坐标与局部重绘遮罩进入真实请求', () => {
   const saved = {
