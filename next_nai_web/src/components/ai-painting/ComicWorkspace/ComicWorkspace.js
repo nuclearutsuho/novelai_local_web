@@ -20,7 +20,7 @@ import PageArt from './ComicPageArt';
 import ComicElementDialog from './ComicElementDialog';
 import ComicLayerPanel from './ComicLayerPanel';
 import ComicAIStudio from './ComicAIStudio';
-import ComicLLMSettings from '../../../../../upstream-v203/ComicLLMSettings';
+import ComicLLMSettings from './ComicLLMSettings';
 import { applyComicAIImage, comicAIControlPosition, comicAISectionFingerprint } from './comicAI.mjs';
 import { buildComicLetteringElements } from './comicLettering.mjs';
 import { COMIC_BALLOON_PRESETS, comicElementMatrix, createComicElement, loadComicFonts, readComicAsset } from './comicElements.mjs';
@@ -77,7 +77,6 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
   const [mode, setMode] = useState('ai');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
-  const [llmSettings, setLLMSettings] = useState(null);
   const [selectedControl, setSelectedControl] = useState(null);
   const controlDrag = useRef(null);
   const [aiBusy, setAiBusy] = useState(false);
@@ -199,7 +198,6 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
   }, [pageWidth, pageHeight, active]);
 
   useEffect(() => { setView({ zoom: 1, x: 0, y: 0 }); setSelectedControl(null); }, [page?.id, page?.layout]);
-  useEffect(() => { if (active) apiClient.request('/comic/llm-settings').then((result) => setLLMSettings(result.settings)).catch((error) => setNotice({ severity: 'error', text: error.message })); }, [active]);
   useEffect(() => { onPanelBoundsChange?.(selected ? panelBounds(selected) : null); }, [selected, onPanelBoundsChange]);
 
   useEffect(() => {
@@ -981,11 +979,11 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
             <IconButton size="small" aria-label={dockCollapsed ? (language === 'zh' ? '展开参数' : 'Expand parameters') : (language === 'zh' ? '收起参数' : 'Collapse parameters')} onClick={() => setDockCollapsed(!dockCollapsed)}><ArrowBack sx={{ transform: dockCollapsed ? 'rotate(180deg)' : 'none', width: 18 }} /></IconButton>
             {!dockCollapsed && <><Typography sx={{ flex: 1, fontSize: 13, fontWeight: 600 }}>{mode === 'ai' ? (language === 'zh' ? 'AI制作' : 'AI creation') : `${c.panel} ${selectedNumber || '—'}`}</Typography>
               {mode === 'manual' && <Button size="small" startIcon={<SaveOutlined />} disabled={!selected || aiBusy || generationAction?.loading} onClick={() => { const snapshot = onSaveTask?.(); if (snapshot) { rememberTask(target, snapshot); setNotice({ severity: 'success', text: c.taskSaved }); } }} sx={{ whiteSpace: 'nowrap', mr: 0.5 }}>{c.saveTask}</Button>}
-              <Tooltip title="Provider"><IconButton size="small" aria-label={language === 'zh' ? 'Provider 设置' : 'Provider settings'} disabled={aiBusy} onClick={() => setSettingsOpen(true)}><SettingsOutlined fontSize="small" /></IconButton></Tooltip></>}
+              <Tooltip title={language === 'zh' ? '漫画设置' : 'Comic settings'}><IconButton size="small" aria-label={language === 'zh' ? '漫画设置' : 'Comic settings'} disabled={aiBusy} onClick={() => setSettingsOpen(true)}><SettingsOutlined fontSize="small" /></IconButton></Tooltip></>}
           </Box>
           <Box sx={{ display: dockCollapsed ? 'none' : 'block', overflowY: 'auto', overflowX: 'hidden', flex: 1, minHeight: 0 }}>
             <Box sx={{ display: mode === 'ai' ? 'block' : 'none' }}>
-              <ComicAIStudio open={active && mode === 'ai'} page={page} language={language} llmSettings={llmSettings} selectedControl={selectedControl}
+              <ComicAIStudio open={active && mode === 'ai'} page={page} language={language} selectedControl={selectedControl}
                 getPage={getAIPage} onUpdatePage={updateAIPage} onApplyResult={applyAIResult} generationBusy={generationAction?.loading && !aiBusy}
                 onBusyChange={(value) => { setAiBusy(value); onAIBusyChange?.(value); }} />
             </Box>
@@ -1147,7 +1145,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
       {selectedItem && [<MenuItem key="duplicate" onClick={duplicateSelection}>{c.duplicate}<Typography component="span" sx={{ ml: 'auto', pl: 3, color: 'text.secondary', fontSize: 11 }}>Ctrl+J</Typography></MenuItem>, <MenuItem key="up" onClick={() => moveLayer(1)}>{c.contentForward}</MenuItem>, <MenuItem key="down" onClick={() => moveLayer(-1)}>{c.contentBackward}</MenuItem>, <MenuItem key="delete" sx={{ color: 'error.main' }} onClick={deleteSelection}>{c.deleteContent}</MenuItem>]}
     </Menu>
 
-    <ComicLLMSettings open={settingsOpen} onClose={() => setSettingsOpen(false)} language={language} disabled={aiBusy} onChange={setLLMSettings} />
+    <ComicLLMSettings open={settingsOpen} onClose={() => setSettingsOpen(false)} language={language} disabled={aiBusy} />
     <Dialog open={Boolean(canvasDimensions)} onClose={() => !busy && setCanvasDimensions(null)} maxWidth="xs" fullWidth aria-labelledby="comic-canvas-size-title">
       <Box component="form" onSubmit={(event) => {
         event.preventDefault();
