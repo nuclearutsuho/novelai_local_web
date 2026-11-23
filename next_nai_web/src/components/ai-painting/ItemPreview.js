@@ -17,6 +17,7 @@ import {
   DialogActions,
   Slide,
   Alert,
+  Snackbar,
   useMediaQuery,
 } from '@mui/material';
 import {
@@ -26,14 +27,19 @@ import {
   Collections as CollectionsIcon,
   Delete as DeleteIcon,
   Download as DownloadIcon,
-  CloudUpload as CloudUploadIcon,
   DeleteSweep as DeleteSweepIcon,
   Close as CloseIcon,
   Archive as ArchiveIcon,
+  CloudUpload as CloudUploadIcon,
   Tune as TuneIcon,
+  ExpandMore as ExpandMoreIcon,
+  ExpandLess as ExpandLessIcon,
 } from '@mui/icons-material';
 import { alpha, useTheme } from '@mui/material/styles';
 import JSZip from 'jszip';
+import apiClient from '@/utils/ApiClient';
+import { currentStorageScope, userStorage } from '@/utils/userStorage.mjs';
+import { saveStudioImage } from '@/utils/StudioLibrary.mjs';
 import { saveAs } from 'file-saver';
 import {
   createObjectUrlFromBlob,
@@ -44,9 +50,6 @@ import {
 } from '@/utils/mediaAssets';
 import { generateFileName, getImageSettings } from './tools/ImageTools/ImageSaveUtils';
 import { useI18n } from '@/i18n/I18nProvider';
-import apiClient from '@/utils/ApiClient';
-import { saveStudioImage } from '@/utils/StudioLibrary.mjs';
-import { currentStorageScope, userStorage } from '@/utils/userStorage.mjs';
 
 const SlideUp = React.forwardRef(function SlideUp(props, ref) {
   return <Slide direction="up" ref={ref} {...props} />;
@@ -94,10 +97,17 @@ const ItemPreview = ({
   const scrollContainerRef = useRef(null);
   const selectedItemRef = useRef(null);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [historyCollapsed, setHistoryCollapsed] = useState(false);
+  const historyHidden = !isMobile && historyCollapsed;
   const [copyingId, setCopyingId] = useState(null);
   const [savingId, setSavingId] = useState(null);
   const savingRef = useRef(false);
   const [saveNotice, setSaveNotice] = useState(null);
+  const [imageCopySupported, setImageCopySupported] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  useEffect(() => {
+    setImageCopySupported(Boolean(navigator.clipboard?.write && typeof ClipboardItem !== 'undefined'));
+  }, []);
   const currentItem = items.find((item) => item.id === currentItemId) || null;
   const currentItemMetadata = currentItem?.metadataStatus === 'ready' && currentItem?.metadataSource === currentItem?.src
     ? currentItem.metadata
@@ -121,7 +131,7 @@ const ItemPreview = ({
   }, []);
 
   const copyImageToClipboard = useCallback(async (item) => {
-    if (!item) return;
+    if (!item || !imageCopySupported) return;
 
     setCopyingId(item.id);
     try {
@@ -163,11 +173,11 @@ const ItemPreview = ({
         new ClipboardItem({ 'image/png': pngBlob }),
       ]);
     } catch {
-      // silent fail
+      setCopyFailed(true);
     } finally {
       setCopyingId(null);
     }
-  }, [getItemBlob]);
+  }, [getItemBlob, imageCopySupported]);
 
   const downloadItem = useCallback(async (item) => {
     if (!item) return;
@@ -186,35 +196,38 @@ const ItemPreview = ({
     await downloadUrlToFile(item.downloadSrc || item.originalSrc || item.src, fileName);
   }, []);
 
-  const renderActionControl = ({ key, label, icon, onClick, color = 'inherit', disabled = false }) => {
+  const renderActionControl = ({ key, label, tooltip = label, icon, onClick, color = 'inherit', disabled = false }) => {
     if (showActionText) {
       return (
-        <Button
-          key={key}
-          size="small"
-          color={color === 'error' ? 'error' : 'inherit'}
-          variant="text"
-          startIcon={icon}
-          onClick={onClick}
-          disabled={disabled}
-          sx={{
-            minWidth: 0,
-            px: 1,
-            py: 0.5,
-            borderRadius: 1.25,
-            color: color === 'error' ? theme.palette.error.main : theme.palette.text.secondary,
-            '&:hover': {
-              bgcolor: alpha(color === 'error' ? theme.palette.error.main : theme.palette.primary.main, 0.08),
-            },
-          }}
-        >
-          {label}
-        </Button>
+        <Tooltip key={key} title={tooltip} arrow placement="top">
+          <span>
+            <Button
+              size="small"
+              color={color === 'error' ? 'error' : 'inherit'}
+              variant="text"
+              startIcon={icon}
+              onClick={onClick}
+              disabled={disabled}
+              sx={{
+                minWidth: 0,
+                px: 1,
+                py: 0.5,
+                borderRadius: 1.25,
+                color: color === 'error' ? theme.palette.error.main : theme.palette.text.secondary,
+                '&:hover': {
+                  bgcolor: alpha(color === 'error' ? theme.palette.error.main : theme.palette.primary.main, 0.08),
+                },
+              }}
+            >
+              {label}
+            </Button>
+          </span>
+        </Tooltip>
       );
     }
 
     return (
-      <Tooltip key={key} title={label} arrow placement="top">
+      <Tooltip key={key} title={tooltip} arrow placement="top">
         <span>
           <IconButton
             aria-label={label}
@@ -232,11 +245,6 @@ const ItemPreview = ({
       </Tooltip>
     );
   };
-
-  const handleCopyImage = useCallback(async (e, item) => {
-    e.stopPropagation();
-    await copyImageToClipboard(item);
-  }, [copyImageToClipboard]);
 
   const handleDownloadSingle = useCallback(async (e, item) => {
     e.stopPropagation();
@@ -338,19 +346,16 @@ const ItemPreview = ({
         });
       }
     }
-  }, [currentItemId]);
+  }, [currentItemId, historyHidden]);
 
   return (
-    <Box sx={{ height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' }}>
-      {saveNotice && apiClient.isStudio() && <Alert severity={saveNotice.severity} onClose={() => setSaveNotice(null)}>
-        {t(`painting.workspace.studioLibrary.${saveNotice.key}`)}
-      </Alert>}
+    <Box sx={{ position: 'relative', display: 'flex', flexDirection: 'column' }}>
+      <Box id="generation-history" hidden={historyHidden}>
       {items.length > 0 ? (
         <Box
           ref={scrollContainerRef}
           sx={{
-            flex: 1,
-            minHeight: 0,
+            height: { xs: 72, sm: 80 },
             width: '100%',
             overflowX: 'auto',
             overflowY: 'hidden',
@@ -384,8 +389,10 @@ const ItemPreview = ({
                 onClick={() => onSelectItem(item)}
                 sx={{
                   position: 'relative',
-                  height: '100%',
-                  width: { xs: 56, sm: 80, md: 110 },
+                  // 缩略图不随容器高度拉伸，横图、竖图都占用同样的正方形。
+                  height: { xs: 56, sm: 64 },
+                  width: { xs: 56, sm: 64 },
+                  boxSizing: 'border-box',
                   flexShrink: 0,
                   borderRadius: 1.5,
                   overflow: 'hidden',
@@ -394,15 +401,14 @@ const ItemPreview = ({
                   border: currentItemId === item.id
                     ? `2px solid ${theme.palette.primary.main}`
                     : `1px solid ${theme.palette.divider}`,
-                  transform: currentItemId === item.id ? 'scale(1.05)' : 'scale(1)',
-                  '&:hover': { transform: 'scale(1.05)', borderColor: theme.palette.primary.light },
+                  '&:hover': { borderColor: theme.palette.primary.light },
                 }}
               >
                 <Box
                   component="img"
                   src={item.src}
                   alt={t('painting.workspace.gallery.previewImageAlt', { id: item.id })}
-                  sx={{ height: '100%', width: '100%', objectFit: 'cover' }}
+                  sx={{ height: '100%', width: '100%', display: 'block', objectFit: 'cover' }}
                 />
 
               </Paper>
@@ -422,26 +428,41 @@ const ItemPreview = ({
           </Stack>
         </Box>
       ) : (
-        <Box sx={{ height: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center', color: theme.palette.text.secondary, p: 1 }}>
+        <Box sx={{ height: { xs: 72, sm: 80 }, display: 'flex', justifyContent: 'center', alignItems: 'center', color: theme.palette.text.secondary, p: 1 }}>
           <Typography variant="body2">{t('painting.workspace.gallery.previewEmpty')}</Typography>
         </Box>
       )}
+      </Box>
 
-      {currentItem && (
+      {(currentItem || !isMobile) && (
         <Box
           sx={{
             flexShrink: 0,
-            mt: 0.5,
+            mt: historyHidden ? 0 : 0.5,
             px: 0.75,
             py: 0.5,
-            borderTop: `1px solid ${alpha(theme.palette.divider, 0.6)}`,
-            bgcolor: alpha(theme.palette.primary.main, 0.05),
+            borderTop: historyHidden ? 0 : `1px solid ${theme.palette.divider}`,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 1,
           }}
         >
+          {!isMobile && (
+            <Tooltip title={t(historyHidden ? 'painting.workspace.gallery.expandHistory' : 'painting.workspace.gallery.collapseHistory')} arrow>
+              <IconButton
+                size="small"
+                aria-label={t(historyHidden ? 'painting.workspace.gallery.expandHistory' : 'painting.workspace.gallery.collapseHistory')}
+                aria-expanded={!historyHidden}
+                aria-controls="generation-history"
+                onClick={() => setHistoryCollapsed((collapsed) => !collapsed)}
+                sx={{ color: 'text.secondary', flexShrink: 0 }}
+              >
+                {historyHidden ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
+              </IconButton>
+            </Tooltip>
+          )}
+          {currentItem ? <>
           <Stack
             direction="row"
             spacing={showActionText ? 0.5 : 0}
@@ -464,9 +485,10 @@ const ItemPreview = ({
             {renderActionControl({
               key: 'copy-image',
               label: t('painting.workspace.gallery.copyImage'),
+              tooltip: t(imageCopySupported ? 'painting.workspace.gallery.copyImage' : 'painting.workspace.gallery.imageCopyUnavailable'),
               icon: <CopyIcon sx={{ fontSize: 18 }} />,
               onClick: () => { void copyImageToClipboard(currentItem); },
-              disabled: copyingId === currentItem.id,
+              disabled: !imageCopySupported || copyingId === currentItem.id,
             })}
             {renderActionControl({
               key: 'download-item',
@@ -511,30 +533,20 @@ const ItemPreview = ({
               />
             </Tooltip>
           )}
+          </> : <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>{t('gallery.sessionHistory')}</Typography>}
+          {items.length > 0 && (
+            <Tooltip title={t('painting.workspace.gallery.openGallery')} arrow>
+              <IconButton
+                size="small"
+                aria-label={t('painting.workspace.gallery.openGallery')}
+                onClick={() => window.dispatchEvent(new CustomEvent('novelai:open-page', { detail: 'generation-gallery' }))}
+                sx={{ color: 'text.secondary', flexShrink: 0 }}
+              >
+                <CollectionsIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
         </Box>
-      )}
-
-      {/* 图库按钮 */}
-      {items.length > 0 && (
-        <Tooltip title={t('painting.workspace.gallery.openGallery')} arrow placement="top">
-          <IconButton
-            aria-label={t('painting.workspace.gallery.openGallery')}
-            onClick={() => setGalleryOpen(true)}
-            sx={{
-              position: 'absolute',
-              right: -4,
-              top: -4,
-              color: 'white',
-              bgcolor: alpha(theme.palette.primary.main, 0.85),
-              border: `1px solid ${alpha(theme.palette.primary.main, 0.3)}`,
-              '&:hover': { bgcolor: theme.palette.primary.main },
-              zIndex: 10,
-            }}
-            size="small"
-          >
-            <CollectionsIcon fontSize="small" />
-          </IconButton>
-        </Tooltip>
       )}
 
       {/* 图库展开面板 */}
@@ -728,6 +740,12 @@ const ItemPreview = ({
           </Button>
         </DialogActions>
       </Dialog>
+      <Snackbar open={Boolean(saveNotice)} autoHideDuration={5000} onClose={() => setSaveNotice(null)}>
+        {saveNotice ? <Alert severity={saveNotice.severity}>{t(`painting.workspace.studioLibrary.${saveNotice.key}`)}</Alert> : undefined}
+      </Snackbar>
+      <Snackbar open={copyFailed} autoHideDuration={6000} onClose={() => setCopyFailed(false)}>
+        <Alert severity="warning" onClose={() => setCopyFailed(false)}>{t('painting.workspace.gallery.imageCopyFailed')}</Alert>
+      </Snackbar>
     </Box>
   );
 };

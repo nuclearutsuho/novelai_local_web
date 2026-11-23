@@ -1,4 +1,30 @@
-const coreenUS = {
+const messages = {
+  "desktop": {
+    "application": "Desktop application",
+    "webOn": "Web access on",
+    "webOff": "Web access off",
+    "webAccess": "Web access settings",
+    "enable": "Enable browser access",
+    "hint": "Sign in from a browser on this PC or your private network. LAN connections use HTTP. Enable this only on a trusted network. Access stops when the desktop app closes.",
+    "loopback": "On this PC",
+    "lan": "On your local network",
+    "readFailed": "Could not read access settings. Please retry.",
+    "changeFailed": "Could not apply the change. Check that port {port} is available and the application data folder is writable.",
+    "restoreFailed": "Web access could not be restored. Check port {port} and turn access on again."
+  },
+  "librarySettings": {
+    "outputDirectory": "Generated image folder",
+    "outputHint": "Enter an absolute local path, or leave blank for backend data/generated-images. After saving settings, completed images are written directly to disk without browser auto-downloads.",
+    "inspirationSource": "Inspiration gallery source",
+    "default": "Built-in examples",
+    "references": "Reference gallery",
+    "outputs": "Local generated images",
+    "localOnly": "Originals, thumbnails, groups, and styles stay on this computer. Changing folders does not move existing files. Manual download remains available.",
+    "saveFailed": "The image was generated, but saving to disk failed. Download this result now, then check folder permissions and free space.",
+    "sourceFailed": "Could not switch the inspiration gallery. Check the local service.",
+    "styleApplied": "Style added to the positive prompt.",
+    "loadMore": "Load more"
+  },
   "login": {
     "invalidCredentials": "Login failed. Check your account and password.",
     "logoAlt": "NovelAI Local logo",
@@ -27,6 +53,10 @@ const coreenUS = {
     "languageAria": "Choose interface language"
   },
   "main": {
+    "navigation": "Main navigation",
+    "showSidebarIcons": "Show icon menu",
+    "hideSidebar": "Hide menu",
+    "expandSidebar": "Expand menu",
     "accountDialog": {
       "loadError": "An error occurred while loading account information.",
       "refreshData": "Refresh data"
@@ -107,6 +137,9 @@ const coreenUS = {
     "logout": "Log out"
   },
   "common": {
+    "retry": "Retry",
+    "copied": "Copied",
+    "copyFailed": "Could not copy. Select the text and copy it manually.",
     "close": "Close",
     "cancel": "Cancel",
     "refresh": "Refresh",
@@ -116,7 +149,13 @@ const coreenUS = {
     "fast": "Fast"
   },
   "pages": {
+    "gallery": "Gallery",
     "aiPainting": "AI Painting",
+    "imageTagging": "Image tagging",
+    "localUpscaling": "Local upscaling",
+    "artistReference": "Artist References",
+    "imageReference": "Image References",
+    "promptTemplate": "Prompt Templates",
     "settings": "Settings"
   },
   "tools": {
@@ -142,11 +181,32 @@ const coreenUS = {
     "naming": {
       "seed": "Seed",
       "prompt32": "First 32 prompt characters",
+      "localDateTime": "Date and time (current time zone)",
       "timestamp": "Timestamp",
-      "datetime": "Current time (YYYY-MM-DD_HH-mm-ss)",
-      "random": "Random string"
+      "random": "Random string",
+      "datetime": "Current time (YYYY-MM-DD_HH-mm-ss)"
     },
     "backgroundPresets": {
+      "light": {
+        "graphite": "Soft white",
+        "sandstone": "Sandstone",
+        "mist": "Morning mist",
+        "sage": "Pale moss",
+        "dusk": "Dusk",
+        "rose": "Rose ash",
+        "coffee": "Oat",
+        "silver": "Silver"
+      },
+      "dark": {
+        "graphite": "Graphite",
+        "sandstone": "Smoked sand",
+        "mist": "Night mist",
+        "sage": "Deep moss",
+        "dusk": "Twilight",
+        "rose": "Smoked rose",
+        "coffee": "Espresso",
+        "silver": "Steel"
+      },
       "classic": "Classic",
       "warm": "Warm",
       "cool": "Cool",
@@ -158,6 +218,18 @@ const coreenUS = {
       "green": "Deep green"
     },
     "colorNames": {
+      "mistBlue": "Mist blue",
+      "graphite": "Graphite",
+      "ocean": "Ocean",
+      "celadon": "Celadon",
+      "sage": "Sage",
+      "olive": "Olive",
+      "wheat": "Wheat",
+      "clay": "Clay",
+      "rose": "Dusty rose",
+      "mauve": "Mauve",
+      "indigo": "Indigo",
+      "cocoa": "Cocoa",
       "teal": "Deep teal",
       "blue": "Blue",
       "cyan": "Cyan",
@@ -167,9 +239,9 @@ const coreenUS = {
       "red": "Red",
       "pink": "Pink"
     },
-    "savedMessage": "Settings saved. Some changes take effect after a refresh.",
-    "saveFailed": "The settings could not be saved. Please try again.",
-    "resetMessage": "Settings reset to their defaults.",
+    "savedMessage": "Settings saved and applied.",
+    "saveFailed": "Could not save settings. Check the local backend, folder permissions and browser storage, then retry.",
+    "resetMessage": "Defaults are ready to save. Gallery storage and inspiration source are unchanged.",
     "title": "System settings",
     "intro": "Customize the application appearance and behavior. Settings are stored in this browser.",
     "themeSettings": "Theme settings",
@@ -181,7 +253,7 @@ const coreenUS = {
     "primaryColor": "Primary color",
     "customColorCode": "Custom color value",
     "invalidColor": "Enter a valid color value.",
-    "colorExample": "For example, #00796B or rgb(0, 121, 107)",
+    "colorExample": "For example, #58779A or rgb(88, 119, 154)",
     "colorPicker": "Use color picker",
     "backgroundSettings": "Background settings",
     "backgroundPreset": "Background presets",
@@ -206,10 +278,10 @@ const coreenUS = {
     "animationDescription": "Control transitions and animation effects.",
     "transitionSpeed": "Transition speed: {speed}ms",
     "imageSettings": "Image settings",
-    "downloadImage": "Download images",
-    "downloadSharedRule": "Manual and automatic downloads share the same filename rules.",
-    "autoDownload": "Download automatically when generation completes",
-    "autoDownloadHint": "When disabled, manual downloads still use the filename rules below.",
+    "downloadImage": "Image saving",
+    "downloadSharedRule": "Saved images and manual downloads use these filename rules.",
+    "autoDownload": "Automatically download in browser",
+    "autoDownloadHint": "Download new results through your browser. Can be enabled together with gallery saving. Your browser controls the save location and may require permission for multiple downloads in a batch. Save settings after changing this switch.",
     "filenameRules": "Filename rules",
     "customPrefix": "Custom prefix",
     "prefixExample": "For example: AI_Image, portfolio, or draft",
@@ -218,8 +290,43 @@ const coreenUS = {
     "reset": "Reset",
     "saved": "Saved",
     "saving": "Saving...",
-    "save": "Save settings"
+    "save": "Save settings",
+    "navigation": "Settings categories",
+    "localSettings": "Saved to the local backend",
+    "sidebarHint": "Preview colors instantly; save changes to local configuration.",
+    "sections": {
+      "appearance": {
+        "title": "Appearance",
+        "description": "Choose a complete palette to preview backgrounds, the sidebar, and buttons instantly. Save to keep it."
+      },
+      "pages": {
+        "title": "Page colors",
+        "description": "Customize each page’s navigation icon and tab accent. Save to apply."
+      },
+      "interface": {
+        "title": "Animation",
+        "description": "Adjust workspace animations and transition duration."
+      },
+      "gallery": {
+        "title": "Gallery & saving",
+        "description": "Manage the local output folder, inspiration sources, and filenames."
+      }
+    },
+    "colorSchemes": "Color schemes",
+    "currentScheme": "Current palette · {name}",
+    "customizeScheme": "Customize this palette",
+    "customizeHint": "Each preset includes an accent color. Fine-tune the colors for the current mode here.",
+    "pickColor": "Choose {name}",
+    "storageImmediate": "Storage and inspiration source changes apply immediately. Save other options using the footer.",
+    "unsaved": "Unsaved changes",
+    "upToDate": "Settings saved",
+    "discard": "Discard",
+    "darkDescription": "Designed for comfortable use in low light.",
+    "lightDescription": "A bright, clear theme for daytime use.",
+    "autoSaveToGallery": "Automatically save to generation gallery",
+    "autoSaveToGalleryHint": "Save new results to the browser storage or local folder selected above. Can be enabled together with automatic downloads. Save settings after changing this switch.",
+    "loadFailed": "Could not load local settings. Retry before saving."
   }
 };
 
-export default coreenUS;
+export default messages;

@@ -46,6 +46,7 @@ import {
   PlaylistPlay as SequentialIcon // 新增
 } from '@mui/icons-material';
 import { v4 as uuidv4 } from 'uuid';
+import { copyTextToClipboard } from '@/utils/browserCapabilities.mjs';
 import { useI18n } from '@/i18n/I18nProvider';
 
 // 集合表单组件
@@ -132,12 +133,12 @@ const CollectionForm = ({ collections = [], categories = [], onChange, onInsert,
   // 保存集合
   const handleSaveCollection = () => {
     if (!collectionName.trim()) {
-      alert(t('painting.tools.randomPrompt.collection.errors.nameRequired'));
+      void (window.novelaiDialog?.alert ?? window.alert)(t('painting.tools.randomPrompt.collection.errors.nameRequired'));
       return;
     }
     
     if (selectedCategories.length === 0) {
-      alert(t('painting.tools.randomPrompt.collection.errors.categoryRequired'));
+      void (window.novelaiDialog?.alert ?? window.alert)(t('painting.tools.randomPrompt.collection.errors.categoryRequired'));
       return;
     }
     
@@ -192,8 +193,8 @@ const CollectionForm = ({ collections = [], categories = [], onChange, onInsert,
   };
 
   // 删除集合
-  const handleDeleteCollection = (collectionId) => {
-    if (window.confirm(t('painting.tools.randomPrompt.collection.confirmDelete'))) {
+  const handleDeleteCollection = async (collectionId) => {
+    if (await (window.novelaiDialog?.confirm ?? window.confirm)(t('painting.tools.randomPrompt.collection.confirmDelete'))) {
       const updatedCollections = collections.filter(coll => coll.id !== collectionId);
       onChange(updatedCollections);
     }
@@ -391,14 +392,14 @@ const CollectionForm = ({ collections = [], categories = [], onChange, onInsert,
                           variant="outlined"
                           size="small"
                           startIcon={<CopyIcon />}
-                          onClick={() => {
+                          onClick={async () => {
                             const syntax = `<ran_sorting_id="${collection.name}"/>`;
-                            navigator.clipboard.writeText(syntax);
-                            setSnackbar({
-                              open: true,
-                              messageKey: 'painting.tools.randomPrompt.messages.syntaxCopied',
-                              severity: 'success'
-                            });
+                            try {
+                              await copyTextToClipboard(syntax);
+                              setSnackbar({ open: true, messageKey: 'painting.tools.randomPrompt.messages.syntaxCopied', severity: 'success' });
+                            } catch {
+                              setSnackbar({ open: true, messageKey: 'common.copyFailed', severity: 'error' });
+                            }
                           }}
                           sx={{ mr: 1 }}
                         >

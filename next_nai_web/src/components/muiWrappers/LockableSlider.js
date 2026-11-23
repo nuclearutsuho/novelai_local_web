@@ -2,6 +2,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Box,
+  ButtonBase,
+  Popover,
   Slider,
   Typography,
   Tooltip,
@@ -32,6 +34,7 @@ const LockableSlider = ({
   const { t } = useI18n();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const [isLocked, setIsLocked] = useState(true);
+  const [labelAnchor, setLabelAnchor] = useState(null);
   const timeoutRef = useRef(null);
   const clickStartTimeRef = useRef(0);
   const sliderContainerRef = useRef(null);
@@ -128,19 +131,27 @@ const LockableSlider = ({
   };
   
   return (
-    <Box sx={{ mt: 0.75 }}>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Typography variant="body2" color="text.secondary" sx={{ display: 'flex', alignItems: 'center' }}>
-          {label}
+    <Box sx={{ mt: 1, minWidth: 0 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
+        <ButtonBase
+          aria-label={label}
+          aria-haspopup="dialog"
+          aria-expanded={Boolean(labelAnchor)}
+          onClick={(event) => setLabelAnchor(event.currentTarget)}
+          sx={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', color: 'text.secondary', borderRadius: 0.5, '&.Mui-focusVisible': { outline: '2px solid', outlineColor: 'primary.main' } }}
+        >
+          <Typography variant="body2" noWrap sx={{ minWidth: 0, fontSize: '0.9375rem', lineHeight: 1.5, textAlign: 'left' }}>
+            {label}
+          </Typography>
           {tooltip && (
             <Tooltip title={tooltip} arrow placement="top">
-              <InfoIcon sx={{ ml: 0.5, fontSize: 16, opacity: 0.7 }} />
+              <InfoIcon sx={{ ml: 0.5, flexShrink: 0, fontSize: 16, opacity: 0.7 }} />
             </Tooltip>
           )}
-        </Typography>
+        </ButtonBase>
         
-        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-          <Typography variant="body2" fontWeight="medium" sx={{ mr: 1 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+          <Typography variant="body2" fontWeight="medium" sx={{ minWidth: 36, textAlign: 'right', fontSize: '0.9375rem', fontVariantNumeric: 'tabular-nums' }}>
             {valueLabelFormat ? valueLabelFormat(value) : value}
           </Typography>
           
@@ -150,6 +161,7 @@ const LockableSlider = ({
               aria-label={isLocked
                 ? t('painting.tools.lockableSlider.unlock')
                 : t('painting.tools.lockableSlider.lock')}
+              title={t(isLocked ? 'painting.tools.lockableSlider.tapToUnlock' : 'painting.tools.lockableSlider.lock')}
               size="small" 
               onClick={toggleLock}
               color={isLocked ? "default" : "primary"}
@@ -164,6 +176,19 @@ const LockableSlider = ({
           )}
         </Box>
       </Box>
+      <Popover
+        open={Boolean(labelAnchor)}
+        anchorEl={labelAnchor}
+        onClose={() => setLabelAnchor(null)}
+        anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        slotProps={{ paper: { sx: { p: 1.5, width: 280, maxWidth: 'calc(100vw - 32px)' } } }}
+      >
+        <Box role="dialog" aria-label={label}>
+          <Typography variant="body2" fontWeight="medium" sx={{ overflowWrap: 'anywhere' }}>{label}</Typography>
+          {tooltip && <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, overflowWrap: 'anywhere' }}>{tooltip}</Typography>}
+        </Box>
+      </Popover>
       
       <Box 
         ref={sliderContainerRef}
@@ -171,6 +196,8 @@ const LockableSlider = ({
         onTouchEnd={handleSliderTouchEnd}
         sx={{ 
           position: 'relative',
+          // 为滑块圆点和两端刻度留出空间。
+          mx: 1,
           opacity: isLocked && isMobile ? 0.6 : 1,
           transition: 'opacity 0.2s',
           cursor: isLocked && isMobile ? 'pointer' : 'auto',
@@ -186,12 +213,14 @@ const LockableSlider = ({
           valueLabelDisplay={isLocked && isMobile ? "off" : "auto"}
           sx={{ 
             color: isLocked && isMobile ? 'grey.400' : 'primary.main',
-            height: 6,
+            height: 3,
+            py: isMobile ? 1.5 : 1,
+            '& .MuiSlider-markLabel': { fontSize: '0.875rem' },
             '& .MuiSlider-thumb': {
               width: isMobile ? 18 : 14,
               height: isMobile ? 18 : 14,
               backgroundColor: isLocked && isMobile ? 'grey.400' : 'primary.main',
-              boxShadow: isLocked && isMobile ? 'none' : '0 2px 4px rgba(0,0,0,0.2)',
+              boxShadow: 'none',
               '&:hover, &.Mui-focusVisible': {
                 boxShadow: `0px 0px 0px 8px ${alpha(
                   theme.palette.primary.main,
@@ -201,7 +230,7 @@ const LockableSlider = ({
             },
             // 在锁定状态下改变轨道颜色
             '& .MuiSlider-rail': {
-              opacity: 0.5,
+              opacity: 0.25,
               backgroundColor: isLocked && isMobile ? 'grey.300' : undefined,
             },
             '& .MuiSlider-track': {
@@ -214,45 +243,8 @@ const LockableSlider = ({
             },
           }}
           marks={marks}
-          aria-labelledby={`${label}-slider`}
+          aria-label={label}
         />
-        
-        {/* 在锁定状态下显示提示层 */}
-        {isLocked && isMobile && (
-          <Box 
-            sx={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: 'rgba(255, 255, 255, 0.1)',
-              borderRadius: 2,
-              zIndex: 1,
-              pointerEvents: 'none', // 允许点击穿透到下层
-            }}
-          >
-            <Typography 
-              variant="caption" 
-              sx={{ 
-                color: 'text.secondary',
-                backgroundColor: 'rgba(10, 10, 10, 0.3)',
-                px: 1,
-                py: 0.5,
-                borderRadius: 1,
-                display: 'flex',
-                alignItems: 'center',
-                opacity: 0.9,
-              }}
-            >
-              <LockIcon sx={{ fontSize: 14, mr: 0.5 }} />
-              {t('painting.tools.lockableSlider.tapToUnlock')}
-            </Typography>
-          </Box>
-        )}
       </Box>
     </Box>
   );

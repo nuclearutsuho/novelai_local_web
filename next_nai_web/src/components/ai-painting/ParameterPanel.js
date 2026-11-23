@@ -1,9 +1,5 @@
 "use client";
 import { currentStorageScope, userStorage } from '@/utils/userStorage.mjs';
-import { buildVibeBundle } from './utils/vibeExport.mjs';
-import { cacheImportedVibe, downloadVibeZip, selectVibeEncoding } from './utils/vibeTransferOperations.mjs';
-import { applyVibeEncodingResult, createVibeInformationUpdater } from './utils/vibeInformationUpdater.mjs';
-
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { resizeImage, checkResolutionLimit } from './tools/ImageTools/ImageResizer';
@@ -11,6 +7,8 @@ import MetadataDialog from './tools/ImageTools/MetadataDialog';
 import { extractActiveContent, ExpandedPromptDialog } from './PromptEditor';
 import {
   NOVELAI_V5_DEFAULT_PARAMS,
+  NOVELAI_V5_MEDIUM_DEFAULT_PARAMS,
+  NOVELAI_V5_MEDIUM_MODEL_ID,
   NOVELAI_V5_CHARACTER_WARNING_THRESHOLD,
   NOVELAI_DIRECTOR_REFERENCE_PARAM_KEYS,
   buildNovelAIV5CharacterControl,
@@ -19,11 +17,14 @@ import {
   isNovelAIV4OrAboveModel as isV4Model,
   isNovelAIVibeModel,
   normalizePaintingModelId,
+  normalizeNovelAICharacterCenter,
   normalizeNovelAISmeaParams,
   removeNovelAIUCPresetParams,
   sanitizeNovelAIV5GenerationParams,
+  sanitizeNovelAIReferenceParams,
 } from './utils/modelUtils';
 import apiClient from '../../utils/ApiClient';
+import { createClientId } from '@/utils/browserCapabilities.mjs';
 import {
   Box,
   Typography,
@@ -37,27 +38,25 @@ import {
   DialogContent,
   DialogContentText,
   DialogActions,
-  Accordion,
-  AccordionSummary,
-  AccordionDetails,
+  Tooltip,
   useTheme,
   Snackbar,
   Alert,
   Chip
 } from '@mui/material';
 import {
-  ExpandMore as ExpandMoreIcon,
-  Tune as TuneIcon,
   Delete as DeleteIcon,
   Image as ImageIcon,
 } from '@mui/icons-material';
 import {
   applyImageParametersToUI,
+  getPanelResolutionParameters,
   findAllowedResolutionWithFixedHeight,
   findAllowedResolutionWithFixedWidth,
 } from './utils/parameterMapping';
 import { extractMetadataFromFile } from './utils/metadataUtils';
 import ImageParameterPanel from './ParameterPanelUI/ImageParameterPanel';
+import CharacterControlPanel from './ParameterPanelUI/ImageParameterPanelUI/CharacterControlPanel';
 import BasicParameters from './ParameterPanelUI/ImageParameterPanelUI/BasicParameters';
 import { sha256 } from './utils/cryptoUtils';
 import { createThumbnail } from './utils/imageUtils';
@@ -69,11 +68,13 @@ import { useI18n } from '@/i18n/I18nProvider';
 import { forwardPaintingPanelError } from './Generation/errorRecords.mjs';
 import { getEnabledNovelAICharacterPromptTexts } from './PromptEditor/novelAIImageTokenizer.mjs';
 import { getPublicToolErrorMessageKey } from '@/utils/publicToolErrors.mjs';
+import { createVersionEditorSnapshot } from './utils/versionWorkspace.mjs';
 
 
 // 模型选项
 const modelOptions = [
-  { value: 'nai-diffusion-5-full', label: 'NAI Diffusion V5 Full', descriptionKey: 'painting.workspace.parameters.modelV5Full', icon: <ImageIcon /> },
+  { value: 'nai-diffusion-5-full', label: 'NAI Diffusion V5 Full (High)', descriptionKey: 'painting.workspace.parameters.modelV5Full', icon: <ImageIcon /> },
+  { value: NOVELAI_V5_MEDIUM_MODEL_ID, label: 'NAI Diffusion V5 Full (Medium)', descriptionKey: 'painting.workspace.parameters.modelV5Medium', icon: <ImageIcon /> },
   { value: 'nai-diffusion-5-curated', label: 'NAI Diffusion V5 Curated', descriptionKey: 'painting.workspace.parameters.modelV5Curated', icon: <ImageIcon /> },
   { value: 'nai-diffusion-4-5-full', label: 'NAI Diffusion V4.5', descriptionKey: 'painting.workspace.parameters.modelV45Full', icon: <ImageIcon /> },
   { value: 'nai-diffusion-4-5-curated', label: 'NAI Diffusion V4.5 Curated', descriptionKey: 'painting.workspace.parameters.modelV45Curated', icon: <ImageIcon /> },
@@ -107,6 +108,12 @@ const extractBase64FromDataUrl = (dataUrl) => {
 const ParameterPanel = ({
   studioGenerationLimits = null,
   params: externalParams,
+  isolated = false,
+  comicPanelBounds = null,
+  editorState = null,
+  editorStateRef = null,
+  editorSessionKey = 0,
+  isInpaintMode = false,
   onParamChange,
   getAllParametersRef = null,
   expandedPanels = {},
@@ -116,6 +123,8 @@ const ParameterPanel = ({
   vibeImages = [],
   setVibeImages = () => { },
   externalImageData = null,
+  imageImportRequest = null,
+  onImageImportHandled,
   onImageToImageCostParametersChange = null,
   onCharacterTabsChange = null,
   onApplyMetadata = null,
@@ -123,15 +132,19 @@ const ParameterPanel = ({
   negativePrompt = '',
   externalCharacterTabs,
   onError = null,
+  renderPromptPanel = null, // 接收角色折叠入口和列表，放到总提示词编辑器旁。
+  parameterToolbarContainer = null, // 将常用参数放到当前生成按钮上方。
 }) => {
   const { t } = useI18n();
   const theme = useTheme();
+  // AI/手动切换只卸载编辑控件；重新打开同一会话时读取最后快照，不能用父层早先渲染的旧参数。
+  const initialEditorState = useRef(editorStateRef?.current?.key === editorSessionKey ? editorStateRef.current.getSnapshot() : editorState).current;
   const accountDefaultModel = normalizePaintingModelId('nai-diffusion-4-5-full');
   const defaultParams = useMemo(() => ({
     model: accountDefaultModel,
     width: 1024,
     height: 1024,
-    steps: 23,
+    steps: 28,
     guidanceScale: 5,
     seed: '',
     sampler: 'k_euler',
@@ -154,16 +167,18 @@ const ParameterPanel = ({
     autoSmea: false,
   }), [accountDefaultModel]);
 
-  const [params, setParams] = useState({ ...defaultParams });
+  const [params, setParams] = useState(() => ({ ...defaultParams, ...initialEditorState?.params }));
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [metadataDialogOpen, setMetadataDialogOpen] = useState(false);
   const [extractedMetadata, setExtractedMetadata] = useState(null);
+  const handledImageImport = useRef(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isVibeDragging, setIsVibeDragging] = useState(false);
-  const [imagePreview, setImagePreview] = useState(null);
+  const [imagePreview, setImagePreview] = useState(initialEditorState?.imagePreview || null);
   const [editorKey, setEditorKey] = useState(0);
   const [editorOpen, setEditorOpen] = useState(false);
-  const [characterTabs, setCharacterTabs] = useState([]);
+  const [characterTabs, setCharacterTabs] = useState(initialEditorState?.characterTabs || []);
+  const [referenceImages, setReferenceImages] = useState(initialEditorState?.referenceImages || []);
   const [loadedFromCache, setLoadedFromCache] = useState(false);
   const [randomPromptEnabled, setRandomPromptEnabled] = useState(false);
   const [randomPromptConfig, setRandomPromptConfig] = useState(null);
@@ -177,27 +192,23 @@ const ParameterPanel = ({
   const [characterEditorOpen, setCharacterEditorOpen] = useState(false);
   const [editingCharacterPrompt, setEditingCharacterPrompt] = useState({ index: null, field: '', text: '' });
   const smeaRef = useRef(false);
-  const vibeOwnerRef = useRef(currentStorageScope());
-  const vibeMountedRef = useRef(false);
+  const [editedImageData, setEditedImageData] = useState(initialEditorState?.editedImageData || null);
+  const [directorToolParams, setDirectorToolParams] = useState(initialEditorState?.directorToolParams || null);
+  const [restoredMask, setRestoredMask] = useState(initialEditorState?.restoredMask || null);
+
   useEffect(() => {
-    vibeMountedRef.current = true;
-    return () => { vibeMountedRef.current = false; };
-  }, []);
-  const isVibeOwner = () => vibeMountedRef.current && vibeOwnerRef.current === currentStorageScope();
-  const checkVibeOwner = () => {
-    if (!isVibeOwner()) throw Object.assign(new Error('Vibe 操作身份已变化'), { code: 'STUDIO_IDENTITY_CHANGED' });
-  };
-  const vibeModelRef = useRef(params.model);
-  vibeModelRef.current = params.model;
-  const vibeInformationUpdaterRef = useRef(null);
-  if (!vibeInformationUpdaterRef.current) {
-    vibeInformationUpdaterRef.current = createVibeInformationUpdater({
-      readCache: getVibeFromCache, modelType: getV4ModelType,
-      getModel: () => vibeModelRef.current, isOwner: isVibeOwner, updateItems: setVibeImages,
-    });
-  }
-  const [editedImageData, setEditedImageData] = useState(null);
-  const [directorToolParams, setDirectorToolParams] = useState(null);
+    if (!editorStateRef) return;
+    // 保存编辑态而非请求体，保留禁用的角色、参考图和各模型尚未提交的选项。
+    editorStateRef.current = {
+      key: editorSessionKey,
+      defaultParams,
+      getSnapshot: () => ({
+        params, imagePreview, editedImageData, directorToolParams, restoredMask,
+        characterTabs, referenceImages,
+      }),
+    };
+  }, [editorStateRef, editorSessionKey, defaultParams, params, imagePreview, editedImageData,
+    directorToolParams, restoredMask, characterTabs, referenceImages]);
 
   const handleReferenceImageChange = (refData) => {
     const supportedRefData = isNovelAIDirectorReferenceModel(params.model) ? refData : null;
@@ -227,7 +238,7 @@ const ParameterPanel = ({
           // 不保存 cached images 到 localStorage，因为它们太大且有缓存机制
           if (key !== 'director_reference_images_cached') {
             try {
-              userStorage.setItem(`aiImageParams_${key}`, JSON.stringify(value));
+              if (!isolated) userStorage.setItem(`aiImageParams_${key}`, JSON.stringify(value));
             } catch (e) {
               console.error(`保存参数到localStorage失败 (key: ${key}):`, e);
               if (e.name === 'QuotaExceededError') {
@@ -237,7 +248,7 @@ const ParameterPanel = ({
           }
         } else {
           delete newParams[key];
-          userStorage.removeItem(`aiImageParams_${key}`);
+          if (!isolated) userStorage.removeItem(`aiImageParams_${key}`);
         }
         return newParams;
       });
@@ -257,9 +268,9 @@ const ParameterPanel = ({
       width: defaultParams.width.toString(),
       height: defaultParams.height.toString()
     });
-    Object.keys(defaultParams).forEach(key => userStorage.removeItem('aiImageParams_' + key));
-    userStorage.removeItem('aiImageParams_ucPreset');
-    userStorage.removeItem('aiImageParams_ucPresetId');
+    if (!isolated) Object.keys(defaultParams).forEach(key => userStorage.removeItem('aiImageParams_' + key));
+    if (!isolated) userStorage.removeItem('aiImageParams_ucPreset');
+    if (!isolated) userStorage.removeItem('aiImageParams_ucPresetId');
     smeaRef.current = defaultParams.smea;
     if (onParamChange) {
       Object.keys(defaultParams).forEach(key => setTimeout(() => onParamChange(key, defaultParams[key]), 0));
@@ -273,10 +284,11 @@ const ParameterPanel = ({
   };
 
   useEffect(() => {
-    userStorage.removeItem('aiImageParams_ucPreset');
-    userStorage.removeItem('aiImageParams_ucPresetId');
+    if (!isolated) userStorage.removeItem('aiImageParams_ucPreset');
+    if (!isolated) userStorage.removeItem('aiImageParams_ucPresetId');
     let initialParams = { ...defaultParams };
     Object.keys(defaultParams).forEach(key => {
+      if (isolated || initialEditorState) return;
       // [修复] 不从 localStorage 加载 reference image，因为它没有被存入
       if (key === 'director_reference_images' || key === 'director_reference_images_cached') return;
 
@@ -306,19 +318,19 @@ const ParameterPanel = ({
     if (normalizedModel !== initialParams.model) {
       // 旧缓存或外部参数中的下线模型必须立即回落，避免隐藏选项继续进入生成请求。
       initialParams.model = normalizedModel;
-      userStorage.setItem('aiImageParams_model', JSON.stringify(normalizedModel));
+      if (!isolated) userStorage.setItem('aiImageParams_model', JSON.stringify(normalizedModel));
     }
     const normalizedInitialParams = normalizeNovelAISmeaParams(initialParams);
-    const normalizedNovelAIParams = sanitizeNovelAIV5GenerationParams(normalizedInitialParams, { studioMode: apiClient.isStudio() });
+    const normalizedNovelAIParams = sanitizeNovelAIV5GenerationParams(normalizedInitialParams);
     if (normalizedNovelAIParams.steps !== normalizedInitialParams.steps) {
-      // 按当前登录模式校正上限，Studio 的 28 步缓存不能被截回 23 步。
-      userStorage.setItem('aiImageParams_steps', JSON.stringify(normalizedNovelAIParams.steps));
+      // V5 普通模式现以 28 步为上限，旧缓存必须同步回写，避免刷新后再次越界。
+      if (!isolated) userStorage.setItem('aiImageParams_steps', JSON.stringify(normalizedNovelAIParams.steps));
     }
 
     if (isV4Model(normalizedInitialParams.model)) {
-      userStorage.removeItem("aiImageParams_smea");
-      userStorage.removeItem("aiImageParams_dyn");
-      userStorage.removeItem("aiImageParams_autoSmea");
+      if (!isolated) userStorage.removeItem("aiImageParams_smea");
+      if (!isolated) userStorage.removeItem("aiImageParams_dyn");
+      if (!isolated) userStorage.removeItem("aiImageParams_autoSmea");
     }
 
     setParams(normalizedNovelAIParams);
@@ -328,9 +340,10 @@ const ParameterPanel = ({
     });
     smeaRef.current = normalizedNovelAIParams.smea;
     setLoadedFromCache(true);
-  }, [defaultParams, externalParams]);
+  }, [defaultParams, externalParams, isolated, initialEditorState]);
 
   useEffect(() => {
+    if (isolated || initialEditorState) return;
     const savedCharacterTabs = userStorage.getItem('characterTabs');
     if (savedCharacterTabs) {
       try {
@@ -347,7 +360,7 @@ const ParameterPanel = ({
         setCharacterTabs([]);
       }
     }
-  }, []);
+  }, [isolated, initialEditorState]);
 
   useEffect(() => {
     if (externalCharacterTabs !== null && externalCharacterTabs !== undefined) {
@@ -363,9 +376,9 @@ const ParameterPanel = ({
 
   useEffect(() => {
     if (loadedFromCache) {
-      userStorage.setItem('characterTabs', JSON.stringify(characterTabs));
+      if (!isolated) userStorage.setItem('characterTabs', JSON.stringify(characterTabs));
     }
-  }, [characterTabs, loadedFromCache]);
+  }, [characterTabs, loadedFromCache, isolated]);
 
   useEffect(() => {
     if (onCharacterTabsChange) {
@@ -399,9 +412,9 @@ const ParameterPanel = ({
 
       if (params.smea || params.dyn || params.autoSmea) {
         setParams(prev => normalizeNovelAISmeaParams(prev));
-        userStorage.removeItem("aiImageParams_smea");
-        userStorage.removeItem("aiImageParams_dyn");
-        userStorage.removeItem("aiImageParams_autoSmea");
+        if (!isolated) userStorage.removeItem("aiImageParams_smea");
+        if (!isolated) userStorage.removeItem("aiImageParams_dyn");
+        if (!isolated) userStorage.removeItem("aiImageParams_autoSmea");
 
         if (onParamChange) {
           setTimeout(() => {
@@ -417,14 +430,15 @@ const ParameterPanel = ({
     smeaRef.current = params.smea;
     if (!params.smea && params.dyn) {
       setParams(prev => ({ ...prev, dyn: false }));
-      userStorage.removeItem("aiImageParams_dyn");
+      if (!isolated) userStorage.removeItem("aiImageParams_dyn");
       if (onParamChange) setTimeout(() => onParamChange('dyn', false), 0);
     }
-  }, [params.model, params.smea, params.dyn, params.autoSmea, onParamChange]);
+  }, [params.model, params.smea, params.dyn, params.autoSmea, onParamChange, isolated]);
 
   const resetEditorState = () => {
     setEditedImageData(null);
     setDirectorToolParams(null);
+    setRestoredMask(null);
   };
 
   useEffect(() => {
@@ -453,8 +467,8 @@ const ParameterPanel = ({
       if (!checked) newParams.dyn = false;
       return newParams;
     });
-    userStorage.setItem("aiImageParams_smea", JSON.stringify(checked));
-    if (!checked) userStorage.removeItem("aiImageParams_dyn");
+    if (!isolated) userStorage.setItem("aiImageParams_smea", JSON.stringify(checked));
+    if (!checked && !isolated) userStorage.removeItem("aiImageParams_dyn");
     if (onParamChange) {
       setTimeout(() => {
         onParamChange('smea', checked);
@@ -468,15 +482,15 @@ const ParameterPanel = ({
 
     const checked = e.target.checked;
     setParams(prev => ({ ...prev, dyn: checked }));
-    userStorage.setItem("aiImageParams_dyn", JSON.stringify(checked));
+    if (!isolated) userStorage.setItem("aiImageParams_dyn", JSON.stringify(checked));
     if (onParamChange) setTimeout(() => onParamChange('dyn', checked), 0);
   };
 
   const handleParamChange = (param, value) => {
     if (param === 'smea' || param === 'dyn') return;
     if (param === 'ucPreset' || param === 'ucPresetId') {
-      userStorage.removeItem('aiImageParams_ucPreset');
-      userStorage.removeItem('aiImageParams_ucPresetId');
+      if (!isolated) userStorage.removeItem('aiImageParams_ucPreset');
+      if (!isolated) userStorage.removeItem('aiImageParams_ucPresetId');
       return;
     }
     if (param === 'autoSmea' && isV4Model(params.model)) return;
@@ -487,6 +501,11 @@ const ParameterPanel = ({
     const enteringV5 = param === 'model'
       && isNovelAIV5Model(resolvedValue)
       && !isNovelAIV5Model(params.model);
+    const modelDefaults = {
+      ...(enteringV5 ? NOVELAI_V5_DEFAULT_PARAMS : {}),
+      ...(param === 'model' && resolvedValue === NOVELAI_V5_MEDIUM_MODEL_ID
+        ? NOVELAI_V5_MEDIUM_DEFAULT_PARAMS : {}),
+    };
 
     const shouldClearDirectorReference = param === 'model'
       && !isNovelAIDirectorReferenceModel(resolvedValue);
@@ -494,25 +513,23 @@ const ParameterPanel = ({
     setParams((previousParams) => {
       const nextParams = {
         ...previousParams,
-        ...(enteringV5 ? NOVELAI_V5_DEFAULT_PARAMS : {}),
+        ...modelDefaults,
         [param]: resolvedValue,
       };
       if (shouldClearDirectorReference) {
-        NOVELAI_DIRECTOR_REFERENCE_PARAM_KEYS.forEach((key) => delete nextParams[key]);
+        if (!isolated) NOVELAI_DIRECTOR_REFERENCE_PARAM_KEYS.forEach((key) => delete nextParams[key]);
       }
       return nextParams;
     });
 
     try {
-      userStorage.setItem(`aiImageParams_${param}`, JSON.stringify(resolvedValue));
-      if (enteringV5) {
-        Object.entries(NOVELAI_V5_DEFAULT_PARAMS).forEach(([key, defaultValue]) => {
-          userStorage.setItem(`aiImageParams_${key}`, JSON.stringify(defaultValue));
-        });
-      }
+      if (!isolated) userStorage.setItem(`aiImageParams_${param}`, JSON.stringify(resolvedValue));
+      Object.entries(modelDefaults).forEach(([key, defaultValue]) => {
+        if (!isolated) userStorage.setItem(`aiImageParams_${key}`, JSON.stringify(defaultValue));
+      });
       if (shouldClearDirectorReference) {
         // 切离 4.5 时立即清除所有角色参考派生状态，避免隐藏数据继续影响请求与 Vibe。
-        NOVELAI_DIRECTOR_REFERENCE_PARAM_KEYS.forEach((key) => userStorage.removeItem(`aiImageParams_${key}`));
+        if (!isolated) NOVELAI_DIRECTOR_REFERENCE_PARAM_KEYS.forEach((key) => userStorage.removeItem(`aiImageParams_${key}`));
       }
     } catch (e) {
       console.error(`保存参数到localStorage失败 (key: ${param}):`, e);
@@ -526,13 +543,11 @@ const ParameterPanel = ({
         return;
       }
       onParamChange(param, resolvedValue);
-      if (enteringV5) {
-        Object.entries(NOVELAI_V5_DEFAULT_PARAMS).forEach(([key, defaultValue]) => {
-          onParamChange(key, defaultValue);
-        });
-      }
+      Object.entries(modelDefaults).forEach(([key, defaultValue]) => {
+        onParamChange(key, defaultValue);
+      });
       if (shouldClearDirectorReference) {
-        NOVELAI_DIRECTOR_REFERENCE_PARAM_KEYS.forEach((key) => onParamChange(key, undefined));
+        if (!isolated) NOVELAI_DIRECTOR_REFERENCE_PARAM_KEYS.forEach((key) => onParamChange(key, undefined));
       }
     }, 0);
   };
@@ -573,7 +588,11 @@ const ParameterPanel = ({
 
   const handleVibeDragOver = (e) => e.preventDefault();
   const handleVibeDragEnter = (e) => { e.preventDefault(); setIsVibeDragging(true); };
-  const handleVibeDragLeave = (e) => { e.preventDefault(); setIsVibeDragging(false); };
+  const handleVibeDragLeave = (e) => {
+    e.preventDefault();
+    // 在缩略图和滑块之间移动仍处于同一个上传区域，离开整个折叠栏时再清除高亮。
+    if (!e.currentTarget.contains(e.relatedTarget)) setIsVibeDragging(false);
+  };
 
   const handleVibeDrop = (e) => {
     e.preventDefault();
@@ -592,7 +611,7 @@ const ParameterPanel = ({
     }
   };
 
-  const handleImageUpload = async (e) => {
+  const handleImageUpload = async (e, { readMetadata = true } = {}) => {
     const file = e.target.files[0];
     if (!file) return;
     try {
@@ -614,11 +633,11 @@ const ParameterPanel = ({
       });
       const resolutionCheck = checkResolutionLimit(img.width, img.height);
       if (resolutionCheck.isOverLimit) {
-        setPendingImageFile(file);
+        setPendingImageFile({ file, readMetadata });
         setResolutionCheckData(resolutionCheck);
         setResolutionCheckDialogOpen(true);
       } else {
-        await processImageUpload(file);
+        await processImageUpload(file, readMetadata);
       }
     } catch (error) {
       console.error('处理图像失败:', error);
@@ -630,7 +649,7 @@ const ParameterPanel = ({
     }
   };
 
-  const processImageUpload = async (file) => {
+  const processImageUpload = async (file, readMetadata = true) => {
     try {
       const resizeResult = await resizeImage(file);
       const finalWidth = resizeResult.width;
@@ -643,8 +662,8 @@ const ParameterPanel = ({
       setEditorKey(prev => prev + 1);
 
       try {
-        const metadata = await extractMetadataFromFile(file);
-        if (metadata) {
+        const metadata = readMetadata ? await extractMetadataFromFile(file) : null;
+        if (readMetadata && metadata) {
           setExtractedMetadata(metadata);
           setMetadataDialogOpen(true);
         }
@@ -670,7 +689,7 @@ const ParameterPanel = ({
   const handleResolutionChoice = async (shouldContinue) => {
     setResolutionCheckDialogOpen(false);
     if (shouldContinue && pendingImageFile) {
-      await processImageUpload(pendingImageFile);
+      await processImageUpload(pendingImageFile.file, pendingImageFile.readMetadata);
     } else if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -699,11 +718,13 @@ const ParameterPanel = ({
       onResolutionChange: (width, height) => {
         setTempInputs({ width: width.toString(), height: height.toString() });
       },
-      setPositivePrompt: (value) => {
+      setPositivePrompt: (value, model) => {
         promptPayload.positivePrompt = value;
+        promptPayload.model = model;
       },
-      setNegativePrompt: (value) => {
+      setNegativePrompt: (value, model) => {
         promptPayload.negativePrompt = value;
+        promptPayload.model = model;
       },
       setCharacterTabsFromNote: (tabs) => {
         const tabsWithColors = tabs.map((tab, index) => ({
@@ -759,12 +780,14 @@ const ParameterPanel = ({
   const handleCloseEditor = (exportData) => {
     if (exportData) {
       if (exportData.editedImage) {
+        setRestoredMask(null);
         setImagePreview(exportData.editedImage);
         setEditedImageData(exportData.editedImage);
       }
-      if (exportData.directorTools && exportData.directorTools.type) {
-        setDirectorToolParams({ type: exportData.directorTools.type, params: exportData.directorTools.params || { enabled: true } });
-      }
+      // 保存时同步当前选择，允许用户取消之前已保存的编辑效果。
+      setDirectorToolParams(exportData.directorTools?.type
+        ? { type: exportData.directorTools.type, params: exportData.directorTools.params || { enabled: true } }
+        : null);
     }
     setEditorOpen(false);
   };
@@ -807,7 +830,9 @@ const ParameterPanel = ({
             ctx.drawImage(img, offsetX, offsetY, drawWidth, drawHeight);
 
             resolve({
-              id: crypto.randomUUID(),
+              id: createClientId(),
+              name: file.name,
+              originalImage: reader.result,
               image: canvas.toDataURL('image/png'),
               informationExtracted: 0.7,
               referenceStrength: 0.5,
@@ -825,10 +850,8 @@ const ParameterPanel = ({
         reader.readAsDataURL(file);
       })));
 
-      checkVibeOwner();
       addVibeImagesToState(processedVibes.filter(Boolean));
     } catch (error) {
-      if (!isVibeOwner()) return;
       console.error('处理Vibe图像失败:', error);
       forwardPaintingPanelError(onError, error, {
         source: 'vibe-image-processing',
@@ -883,34 +906,45 @@ const ParameterPanel = ({
 
       const hash = await sha256(base64Data);
       const thumbnail = await createThumbnail(base64);
-      checkVibeOwner();
       const infoExtracted = 0.7; // 默认值
 
       const cachedVibe = await getVibeFromCache(hash, params.model, infoExtracted);
-      checkVibeOwner();
 
-      const encodingInfo = selectVibeEncoding(cachedVibe, getV4ModelType(params.model), infoExtracted);
-      if (cachedVibe && encodingInfo) {
+      if (cachedVibe) {
+        const modelType = getV4ModelType(params.model);
+        const encodingDataForCurrentModel = cachedVibe.encodings?.[modelType];
+        let encodingInfo = null;
+        if (encodingDataForCurrentModel) {
+          const firstKey = Object.keys(encodingDataForCurrentModel)[0];
+          if (firstKey) {
+            encodingInfo = encodingDataForCurrentModel[firstKey];
+          }
+        }
 
         const infoExtractedFromCache = encodingInfo?.params?.information_extracted ?? cachedVibe.importInfo?.information_extracted ?? 0.7;
         const imageB64 = cachedVibe.image ? (cachedVibe.image.startsWith('data:') ? cachedVibe.image : `data:image/png;base64,${cachedVibe.image}`) : null;
 
         newVibes.push({
-          id: crypto.randomUUID(),
+          id: createClientId(),
+          name: file.name,
+          originalImage: base64,
           image: imageB64,
           thumbnail: cachedVibe.thumbnail || (imageB64 ? await createThumbnail(imageB64) : null),
           hash: cachedVibe.id || hash,
           informationExtracted: infoExtractedFromCache,
-          referenceStrength: cachedVibe.importInfo?.strength ?? 0.6,
+          referenceStrength: cachedVibe.importInfo?.strength || 0.6,
           isV4Vibe: true,
           status: 'converted',
           isReadOnly: !cachedVibe.image,
           encodingInfo: { name: cachedVibe.name },
           encoding: encodingInfo ? encodingInfo.encoding : null,
+          encodings: cachedVibe.encodings,
+          importInfo: cachedVibe.importInfo,
         });
       } else {
         newVibes.push({
-          id: crypto.randomUUID(),
+          id: createClientId(),
+          name: file.name,
           image: base64,
           thumbnail: thumbnail,
           hash: hash,
@@ -922,7 +956,6 @@ const ParameterPanel = ({
         });
       }
     }
-    checkVibeOwner();
     if (newVibes.length > 0) addVibeImagesToState(newVibes);
   };
 
@@ -935,20 +968,18 @@ const ParameterPanel = ({
       if (getEnabledItemCount(vibeImages) + getEnabledItemCount(newVibes) >= MAX_ACTIVE_VIBES) break;
       try {
         const text = await file.text();
-        checkVibeOwner();
         const data = JSON.parse(text);
         if (data.identifier === 'novelai-vibe-transfer') {
           const vibe = await processVibeFile(data, currentModelType, params.model);
-          if (vibe) newVibes.push(vibe);
+          if (vibe) newVibes.push({ ...vibe, filename: file.name });
         } else if (data.identifier === 'novelai-vibe-transfer-bundle') {
           for (const vibeData of data.vibes) {
             if (getEnabledItemCount(vibeImages) + getEnabledItemCount(newVibes) >= MAX_ACTIVE_VIBES) break;
             const vibe = await processVibeFile(vibeData, currentModelType, params.model);
-            if (vibe) newVibes.push(vibe);
+            if (vibe) newVibes.push({ ...vibe, filename: file.name });
           }
         }
       } catch (e) {
-        if (!isVibeOwner()) throw e;
         forwardPaintingPanelError(onError, e, {
           source: 'vibe-file-processing',
           messageKey: 'painting.workspace.errors.processFileFailed',
@@ -956,12 +987,10 @@ const ParameterPanel = ({
         setToast({ open: true, message: t('painting.workspace.errors.processFileFailed', { fileName: file.name }), severity: 'error' });
       }
     }
-    checkVibeOwner();
     if (newVibes.length > 0) addVibeImagesToState(newVibes);
   };
 
   const processVibeFile = async (data, currentModelType, currentModelName) => {
-    checkVibeOwner();
     const hasImage = !!data.image;
     const encodingDataForCurrentModel = data.encodings?.[currentModelType];
 
@@ -970,37 +999,55 @@ const ParameterPanel = ({
       return null;
     }
 
-    const encodingInfo = selectVibeEncoding(data, currentModelType);
+    let encodingInfo = null;
+    if (encodingDataForCurrentModel) {
+      const firstKey = Object.keys(encodingDataForCurrentModel)[0];
+      if (firstKey) {
+        encodingInfo = encodingDataForCurrentModel[firstKey];
+      }
+    }
 
     const isConverted = !!encodingInfo;
 
-    // 编码文件可以不附带原图，仍需稳定身份和持久缓存，才能再次导出。
-    let hash = data.id, imageB64, thumbnail;
+    let hash, imageB64, thumbnail;
     if (hasImage) {
       imageB64 = data.image.startsWith('data:') ? data.image : `data:image/png;base64,${data.image}`;
       thumbnail = data.thumbnail || await createThumbnail(imageB64);
       hash = data.id || await sha256(extractBase64FromDataUrl(imageB64));
 
+      if (data.encodings) {
+        for (const modelKey in data.encodings) {
+          const fullModelName = modelOptions.find(opt => getV4ModelType(opt.value) === modelKey)?.value;
+          if (fullModelName) {
+            const modelEncodingData = data.encodings[modelKey];
+            const firstSubKey = Object.keys(modelEncodingData)[0];
+            if (firstSubKey) {
+              const specificEncodingInfo = modelEncodingData[firstSubKey];
+              const infoExtracted = specificEncodingInfo?.params?.information_extracted ?? data.importInfo?.information_extracted ?? 0.7;
+              await addVibeToCache(data, hash, fullModelName, infoExtracted);
+            }
+          }
+        }
+      }
     }
-    if (!hash) hash = await sha256(JSON.stringify(data.encodings || {}));
-    await cacheImportedVibe({ data, hash, models: modelOptions, modelType: getV4ModelType,
-      write: addVibeToCache, checkOwner: checkVibeOwner });
-    checkVibeOwner();
 
     const infoExtractedFromFile = encodingInfo?.params?.information_extracted ?? data.importInfo?.information_extracted ?? 0.7;
 
     const result = {
-      id: crypto.randomUUID(),
+      id: createClientId(),
+      name: data.name,
       image: imageB64,
       thumbnail: thumbnail || null,
       hash: hash,
       informationExtracted: infoExtractedFromFile,
-      referenceStrength: data.importInfo?.strength ?? 0.6,
+      referenceStrength: data.importInfo?.strength || 0.6,
       isV4Vibe: true,
       status: isConverted ? 'converted' : 'unconverted',
       isReadOnly: !hasImage,
       encodingInfo: { name: data.name },
       encoding: isConverted ? encodingInfo.encoding : null,
+      encodings: data.encodings,
+      importInfo: data.importInfo,
     };
 
     if (!result.image && result.status === 'unconverted') {
@@ -1021,7 +1068,6 @@ const ParameterPanel = ({
       if (imageFiles.length > 0) await handleV4ImageUploadLogic(imageFiles);
       if (vibeFiles.length > 0) await handleV4VibeFileLogic(vibeFiles);
     } catch (error) {
-      if (!isVibeOwner()) return;
       console.error('处理 V4 Vibe 文件失败:', error);
       forwardPaintingPanelError(onError, error, {
         source: 'vibe-file-processing',
@@ -1033,50 +1079,64 @@ const ParameterPanel = ({
     }
   };
 
-  const handleVibeImageDelete = (index) => {
-    vibeInformationUpdaterRef.current.forget(vibeImages[index]?.id);
-    setVibeImages(prev => prev.filter((_, i) => i !== index));
-  };
+  // 用途面板复用已有上传逻辑，明确选择图生图时不再重复弹出信息导入。
+  useEffect(() => {
+    if (!imageImportRequest || imageImportRequest.target === 'reference' || handledImageImport.current === imageImportRequest.id) return;
+    handledImageImport.current = imageImportRequest.id;
+    const upload = { target: { files: [imageImportRequest.file] } };
+    void (async () => {
+      try {
+        if (imageImportRequest.target === 'img2img') await handleImageUpload(upload, { readMetadata: false });
+        else if (isV4Model(params.model)) await handleVibeV4FileUpload(upload);
+        else await handleVibeImageUpload(upload);
+      } finally {
+        onImageImportHandled();
+      }
+    })();
+  });
+
+  const handleVibeImageDelete = (index) => setVibeImages(prev => prev.filter((_, i) => i !== index));
 
   const handleVibeInfoChange = async (index, value) => {
-    try {
-      await vibeInformationUpdaterRef.current.change(vibeImages[index], params.model, value);
-    } catch (error) {
-      if (!isVibeOwner()) return;
-      forwardPaintingPanelError(onError, error, {
-        source: 'vibe-cache-lookup', messageKey: 'painting.workspace.errors.vibeConversionFailed',
-      });
+    const updatedVibes = [...vibeImages];
+    const vibe = updatedVibes[index];
+    vibe.informationExtracted = value;
+
+    if (vibe.isV4Vibe && !vibe.isReadOnly) {
+      const cached = await getVibeFromCache(vibe.hash, params.model, value);
+      if (cached) {
+        const modelType = getV4ModelType(params.model);
+        const encodingData = cached.encodings[modelType];
+        const firstKey = Object.keys(encodingData)[0];
+        vibe.encoding = encodingData[firstKey].encoding;
+        vibe.status = 'converted';
+        vibe.encodingInfo = { name: cached.name };
+        vibe.encodings = cached.encodings;
+        vibe.importInfo = cached.importInfo;
+      } else {
+        vibe.encoding = null;
+        vibe.status = 'unconverted';
+      }
     }
+    setVibeImages(updatedVibes);
   };
 
   const handleVibeStrengthChange = (index, value) => setVibeImages(prev => { const n = [...prev]; n[index].referenceStrength = value; return n; });
 
   const handleVibeConvert = async (index) => {
-    const selectedVibe = vibeImages[index];
-    if (!selectedVibe || ['converting', 'converted'].includes(selectedVibe.status)) {
+    const vibe = vibeImages[index];
+    if (!vibe || ['converting', 'converted'].includes(vibe.status)) {
       return;
     }
-    // 编码期间仍允许编辑/删除；结果只更新同一条目和同一提取值，不依赖数组位置。
-    const vibe = { ...selectedVibe };
-    const model = params.model;
-    vibeInformationUpdaterRef.current.forget(vibe.id);
-    const updateEncoding = changes => setVibeImages(prev => isVibeOwner() && vibeModelRef.current === model
-      ? applyVibeEncodingResult(prev, vibe, changes) : prev);
-    updateEncoding({ status: 'converting' });
+
+    setVibeImages(prev => prev.map((item, i) => i === index ? { ...item, status: 'converting' } : item));
 
     try {
+      const model = params.model;
       const imageB64 = extractBase64FromDataUrl(vibe.image);
-      // 缓存可能已提交而面板尚未保存；优先使用已有编码，避免无意义地恢复或重发。
-      const cached = vibe.status === 'interrupted' ? await getVibeFromCache(vibe.hash, model, vibe.informationExtracted) : null;
-      checkVibeOwner();
-      const cachedEncoding = selectVibeEncoding(cached, getV4ModelType(model), vibe.informationExtracted);
-      if (cachedEncoding) {
-        updateEncoding({ status: 'converted', encoding: cachedEncoding.encoding, encodingInfo: { name: cached.name } });
-        return;
-      }
-      const res = await apiClient.encodeVibe(imageB64, vibe.informationExtracted, model,
-        { resumeOnly: vibe.status === 'interrupted' && apiClient.isStudio() });
-      checkVibeOwner();
+      const owner = currentStorageScope();
+      const res = await apiClient.encodeVibe(imageB64, vibe.informationExtracted, model);
+      if (currentStorageScope() !== owner) return;
       const encoding = res.encoding;
       if (res.account_snapshot) {
         window.dispatchEvent(new CustomEvent('novelai:account-updated', {
@@ -1113,19 +1173,16 @@ const ParameterPanel = ({
       };
 
       await addVibeToCache(vibeJson, hash, model, vibe.informationExtracted);
-      checkVibeOwner();
+      if (currentStorageScope() !== owner) return;
       if (res.studio_vibe_receipt) apiClient.studioVibes.acknowledge(res.studio_vibe_receipt);
-      updateEncoding({ status: 'converted', encoding, encodingInfo: { name } });
+      setVibeImages(prev => prev.map((item, i) => i === index ? {
+        ...item, status: 'converted', encoding, encodingInfo: { name },
+        encodings: vibeJson.encodings, importInfo: vibeJson.importInfo,
+      } : item));
       setToast({ open: true, message: t('painting.workspace.notifications.vibeConverted'), severity: 'success' });
     } catch (error) {
-      if (!isVibeOwner()) return;
       console.error("Vibe conversion failed:", error);
-      if (error.code === 'STUDIO_TOOL_RECORD_MISSING') {
-        updateEncoding({ status: 'error' });
-        setToast({ open: true, message: t('painting.workspace.parameters.vibeRecoveryMissing'), severity: 'warning' });
-        return;
-      }
-      updateEncoding({ status: vibe.status === 'interrupted' ? 'interrupted' : 'error' });
+      setVibeImages(prev => prev.map((item, i) => i === index ? { ...item, status: 'error' } : item));
       const reported = forwardPaintingPanelError(onError, error, {
         source: 'vibe-encoding',
         messageKey: 'painting.workspace.errors.vibeConversionFailed',
@@ -1145,7 +1202,6 @@ const ParameterPanel = ({
 
     try {
       const fullVibeData = await getVibeFromCache(vibeItem.hash, params.model, vibeItem.informationExtracted);
-      checkVibeOwner();
       if (!fullVibeData) {
         throw Object.assign(new Error('VIBE_DATA_NOT_FOUND'), { code: 'VIBE_DATA_NOT_FOUND' });
       }
@@ -1154,7 +1210,6 @@ const ParameterPanel = ({
       saveAs(blob, `${fullVibeData.name || vibeItem.hash}.naiv4vibe`);
 
     } catch (error) {
-      if (!isVibeOwner()) return;
       console.error('下载Vibe文件失败:', error);
       forwardPaintingPanelError(onError, error, {
         source: 'vibe-download',
@@ -1175,15 +1230,19 @@ const ParameterPanel = ({
       const vibeDataList = await Promise.all(
         convertedVibes.map(v => getVibeFromCache(v.hash, params.model, v.informationExtracted))
       );
-      checkVibeOwner();
 
-      const bundle = buildVibeBundle(vibeDataList);
+      const validVibeData = vibeDataList.filter(Boolean);
+
+      const bundle = {
+        identifier: "novelai-vibe-transfer-bundle",
+        version: 1,
+        vibes: validVibeData,
+      };
 
       const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json;charset=utf-8' });
       saveAs(blob, 'vibes.naiv4vibebundle');
 
     } catch (error) {
-      if (!isVibeOwner()) return;
       console.error('打包下载Vibe失败:', error);
       forwardPaintingPanelError(onError, error, {
         source: 'vibe-bundle-download',
@@ -1196,16 +1255,41 @@ const ParameterPanel = ({
   // [修改] ZIP 下载函数，从数据库读取所有数据
   const handleDownloadZip = async () => {
     try {
-      const downloaded = await downloadVibeZip({ readAll: getAllVibesFromCache,
-        createZip: () => new JSZip(), save: saveAs, checkOwner: checkVibeOwner });
-      checkVibeOwner();
-      if (!downloaded) {
+      const allVibesFromDB = await getAllVibesFromCache();
+      if (!allVibesFromDB || allVibesFromDB.length === 0) {
         setToast({ open: true, message: t('painting.workspace.errors.noVibeDataForZip'), severity: 'info' });
         return;
       }
 
+      const zip = new JSZip();
+
+      const vibesByHash = allVibesFromDB.reduce((acc, vibe) => {
+        const hash = vibe.id;
+        if (!acc[hash]) acc[hash] = [];
+        acc[hash].push(vibe);
+        return acc;
+      }, {});
+
+      for (const hash in vibesByHash) {
+        const vibes = vibesByHash[hash];
+        if (vibes.length === 1) {
+          const vibeData = vibes[0];
+          const fileName = `${vibeData.name || vibeData.id}.naiv4vibe`;
+          zip.file(fileName, JSON.stringify(vibeData, null, 2));
+        } else {
+          for (const vibeData of vibes) {
+            const baseName = vibeData.name || vibeData.id;
+            const ie = (vibeData.importInfo?.information_extracted?.toFixed(1)) || 'unknown';
+            const fileName = `${baseName}_ie${ie}.naiv4vibe`;
+            zip.file(fileName, JSON.stringify(vibeData, null, 2));
+          }
+        }
+      }
+
+      const content = await zip.generateAsync({ type: 'blob' });
+      saveAs(content, 'vibes_database.zip');
+
     } catch (error) {
-      if (!isVibeOwner()) return;
       console.error('ZIP下载Vibe失败:', error);
       forwardPaintingPanelError(onError, error, {
         source: 'vibe-zip-download',
@@ -1301,23 +1385,23 @@ const ParameterPanel = ({
     ));
   });
 
-  const getVibeTransferData = useCallback(() => {
-    if (!isNovelAIVibeModel(params.model)) {
+  const getVibeTransferData = useCallback((sourceParams = params, sourceVibes = vibeImages) => {
+    if (!isNovelAIVibeModel(sourceParams.model, isInpaintMode)) {
       return null;
     }
 
     const imageReferenceActive = !!(
-      isNovelAIDirectorReferenceModel(params.model)
-      && params.director_reference_images_cached
-      && params.director_reference_images_cached.length > 0
+      isNovelAIDirectorReferenceModel(sourceParams.model)
+      && sourceParams.director_reference_images_cached
+      && sourceParams.director_reference_images_cached.length > 0
     );
-    const activeVibes = vibeImages.filter(item => item.isTemporarilyDisabled !== true).slice(0, MAX_ACTIVE_VIBES);
+    const activeVibes = sourceVibes.filter(item => item.isTemporarilyDisabled !== true).slice(0, MAX_ACTIVE_VIBES);
 
     if (imageReferenceActive || activeVibes.length === 0) {
       return null;
     }
 
-    if (isV4Model(params.model)) {
+    if (isV4Model(sourceParams.model)) {
       const v4Vibes = activeVibes.filter(item => item.isV4Vibe && item.status === 'converted');
 
       if (v4Vibes.length === 0) {
@@ -1335,60 +1419,70 @@ const ParameterPanel = ({
       informationExtracted: activeVibes.map(item => item.informationExtracted),
       referenceStrength: activeVibes.map(item => item.referenceStrength)
     };
-  }, [vibeImages, params.model, params.director_reference_images_cached]);
+  }, [vibeImages, params, isInpaintMode]);
 
-  const getCharacterData = useCallback(() => {
-    if (isNovelAIV5Model(params.model)) {
+  const getCharacterData = useCallback((sourceParams = params, sourceTabs = characterTabs) => {
+    if (isNovelAIV5Model(sourceParams.model)) {
       return buildNovelAIV5CharacterControl(
-        characterTabs,
-        params.characterPositionMode === 'custom',
+        sourceTabs,
+        sourceParams.characterPositionMode === 'custom',
       );
     }
 
-    const positionMapping = {
-      row: { '1': 0.1, '2': 0.3, '3': 0.5, '4': 0.7, '5': 0.9 },
-      col: { 'A': 0.1, 'B': 0.3, 'C': 0.5, 'D': 0.7, 'E': 0.9 }
-    };
-    const getCenter = (pos) => ({ x: positionMapping.col[pos.charAt(0)], y: positionMapping.row[pos.charAt(1)] });
-    const activeCharacterTabs = characterTabs.filter(tab => tab.isTemporarilyDisabled !== true).slice(0, MAX_ACTIVE_CHARACTERS);
+    // 恢复版本时保留原始精确坐标；用户点选网格会同时更新 center 与 position。
+    const getCenter = (tab) => normalizeNovelAICharacterCenter(tab.center, tab.position);
+    const activeCharacterTabs = sourceTabs.filter(tab => tab.isTemporarilyDisabled !== true).slice(0, MAX_ACTIVE_CHARACTERS);
 
     return {
-      characterPrompts: activeCharacterTabs.map(t => ({ prompt: t.prompt, uc: t.uc, center: getCenter(t.position) })),
-      v4_prompt_char_captions: activeCharacterTabs.map(t => ({ char_caption: t.prompt, centers: [getCenter(t.position)] })),
-      v4_negative_prompt_char_captions: activeCharacterTabs.map(t => ({ char_caption: t.uc, centers: [getCenter(t.position)] })),
-      aiDecidePosition: activeCharacterTabs.length > 0 ? params.aiDecidePosition : false,
+      characterPrompts: activeCharacterTabs.map(t => ({ prompt: t.prompt, uc: t.uc, center: getCenter(t) })),
+      v4_prompt_char_captions: activeCharacterTabs.map(t => ({ char_caption: t.prompt, centers: [getCenter(t)] })),
+      v4_negative_prompt_char_captions: activeCharacterTabs.map(t => ({ char_caption: t.uc, centers: [getCenter(t)] })),
+      aiDecidePosition: activeCharacterTabs.length > 0 ? sourceParams.aiDecidePosition : false,
+      use_coords: activeCharacterTabs.length > 0 && !sourceParams.aiDecidePosition,
       enabledCharacterCount: activeCharacterTabs.length,
-      characterTabs: characterTabs
+      characterTabs: sourceTabs
     };
-  }, [characterTabs, params.aiDecidePosition, params.characterPositionMode, params.model]);
+  }, [characterTabs, params]);
 
-  const getAllParameters = useCallback(() => {
-    const normalizedParams = normalizeNovelAISmeaParams(params);
+  const getAllParameters = useCallback((snapshot = null) => {
+    // 连续生成使用每个画框保存的编辑态，无需切换可见表单或等待 React 更新。
+    const state = snapshot?.parameterState;
+    const sourceParams = state?.params || params;
+    const prompts = snapshot ? (snapshot.promptsByModel[sourceParams.model] || { positivePrompt: '', negativePrompt: '' }) : { positivePrompt, negativePrompt };
+    const sourceImage = state ? state.imagePreview : imagePreview;
+    const sourceEditedImage = state ? state.editedImageData : editedImageData;
+    const sourceDirector = state ? state.directorToolParams : directorToolParams;
+    const normalizedParams = normalizeNovelAISmeaParams(sourceParams);
     const allParams = {
       ...normalizedParams,
-      positivePrompt: extractActiveContent(positivePrompt, { processRandomPrompts: randomPromptEnabled, randomPromptConfig }),
-      negativePrompt: extractActiveContent(negativePrompt, { processRandomPrompts: randomPromptEnabled, randomPromptConfig }),
-      vibeTransfer: getVibeTransferData(),
-      characterControl: getCharacterData()
+      positivePrompt: extractActiveContent(prompts.positivePrompt, { processRandomPrompts: randomPromptEnabled, randomPromptConfig }),
+      negativePrompt: extractActiveContent(prompts.negativePrompt, { processRandomPrompts: randomPromptEnabled, randomPromptConfig }),
+      vibeTransfer: getVibeTransferData(sourceParams, snapshot ? snapshot.vibeImages : vibeImages),
+      characterControl: getCharacterData(sourceParams, state ? state.characterTabs || [] : characterTabs),
+      version_editor: createVersionEditorSnapshot(state || {
+        params: sourceParams, characterTabs, referenceImages, imagePreview, editedImageData,
+        directorToolParams, restoredMask,
+      }, snapshot ? snapshot.vibeImages : vibeImages, prompts),
     };
 
-    if (!isNovelAIDirectorReferenceModel(params.model)) {
+    if (!isNovelAIDirectorReferenceModel(sourceParams.model)) {
       NOVELAI_DIRECTOR_REFERENCE_PARAM_KEYS.forEach((key) => delete allParams[key]);
     }
 
-    if (imagePreview) {
+    if (sourceImage) {
       allParams.imageToImage = {
-        image: imagePreview,
-        strength: params.strength,
-        noise: params.noise,
-        ...(editedImageData && { editedImage: editedImageData }),
-        ...(directorToolParams && { directorTools: { active: true, tool: directorToolParams.type, params: directorToolParams.params || { enabled: true } } })
+        ...(state ? state.restoredMask : restoredMask),
+        image: sourceImage,
+        strength: sourceParams.strength,
+        noise: sourceParams.noise,
+        ...(sourceEditedImage && { editedImage: sourceEditedImage }),
+        ...(sourceDirector && { directorTools: { active: true, tool: sourceDirector.type, params: sourceDirector.params || { enabled: true } } })
       };
     }
-    return sanitizeNovelAIV5GenerationParams(allParams, { studioMode: apiClient.isStudio() });
+    return sanitizeNovelAIReferenceParams(sanitizeNovelAIV5GenerationParams(allParams), isInpaintMode);
   }, [params, positivePrompt, negativePrompt, randomPromptEnabled, randomPromptConfig,
     getVibeTransferData, getCharacterData, imagePreview, editedImageData,
-    directorToolParams]);
+    directorToolParams, restoredMask, isInpaintMode, vibeImages, characterTabs, referenceImages]);
 
   useEffect(() => {
     if (getAllParametersRef) getAllParametersRef.current = getAllParameters;
@@ -1509,26 +1603,35 @@ const ParameterPanel = ({
     setToast(prev => ({ ...prev, open: false }));
   };
 
+  const resolutionAction = isolated && comicPanelBounds ? (
+    <Button size="small" variant="outlined" sx={{ minHeight: 30, fontSize: '0.8125rem', px: 1, py: 0.25, flexShrink: 0 }} onClick={() => {
+      // 只在用户点击时匹配当前画框，进入参数区、切换模型与手动输入均不触发推荐。
+      const resolution = getPanelResolutionParameters(params, comicPanelBounds);
+      setParams((current) => ({ ...current, ...resolution }));
+      Object.entries(resolution).forEach(([field, value]) => onParamChange?.(field, value));
+    }}>
+      {t('painting.workspace.parameters.useRecommendedResolution')}
+    </Button>
+  ) : null;
+
   const renderEditSummary = () => {
     if (!imagePreview) return null;
     return (
-      <Box sx={{ p: 2, borderTop: `1px solid ${theme.palette.divider}` }}>
-        <Typography variant="caption" fontWeight="bold" color="text.secondary">{t('painting.workspace.parameters.appliedEditEffects')}</Typography>
+      <Box role="group" aria-label={t('painting.workspace.parameters.appliedEditEffects')} sx={{ position: 'absolute', top: 8, left: 8, right: 80, display: 'flex', alignItems: 'flex-start', flexWrap: 'wrap', gap: 0.5 }}>
         {editedImageData && (
-          <Box sx={{ display: 'flex', alignItems: 'center', mt: 1, flexWrap: 'wrap' }}>
-            <Chip label={t('painting.workspace.parameters.imageEdited')} size="small" color="primary" sx={{ mr: 1 }} />
-            <Typography variant="caption" color="text.secondary">{t('painting.workspace.parameters.editedImageWillBeUsed')}</Typography>
-          </Box>
+          <Tooltip title={t('painting.workspace.parameters.editedImageWillBeUsed')} arrow>
+            <Chip label={t('painting.workspace.parameters.imageEdited')} size="small" color="primary" sx={{ maxWidth: '100%', height: 24, fontSize: '0.75rem' }} />
+          </Tooltip>
         )}
         {directorToolParams && (
-          <Box sx={{ display: 'flex', alignItems: 'center', mt: 1, flexWrap: 'wrap' }}>
-            <Chip label={directorToolParams.type} size="small" color="secondary" sx={{ mr: 1 }} />
-            <Box sx={{ flexGrow: 1 }} />
-            <Button variant="outlined" color="error" size="small" startIcon={<DeleteIcon fontSize="small" />} onClick={clearDirectorToolParams} sx={{ ml: 1, mt: { xs: 1, sm: 0 }, fontSize: '0.7rem', py: 0.5 }}>{t('painting.workspace.parameters.remove')}</Button>
-          </Box>
+          <Tooltip title={t('painting.workspace.parameters.remove')} arrow>
+            <Chip label={t(`painting.tools.imageEditor.toolbar.${directorToolParams.type}`)} size="small" color="secondary" onDelete={clearDirectorToolParams} sx={{ maxWidth: '100%', height: 24, fontSize: '0.75rem' }} />
+          </Tooltip>
         )}
         {!editedImageData && !directorToolParams && (
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>{t('painting.workspace.parameters.noEditEffects')}</Typography>
+          <Tooltip title={t('painting.workspace.parameters.appliedEditEffects')} arrow>
+            <Chip label={t('painting.workspace.parameters.noEditEffects')} size="small" sx={{ maxWidth: '100%', height: 24, fontSize: '0.75rem', bgcolor: 'background.paper', border: 1, borderColor: 'divider' }} />
+          </Tooltip>
         )}
       </Box>
     );
@@ -1542,41 +1645,44 @@ const ParameterPanel = ({
     && params.director_reference_images_cached
     && params.director_reference_images_cached.length > 0
   );
-  const hasActiveVibes = vibeImages.some(item => item.isTemporarilyDisabled !== true);
+  const hasActiveVibes = isNovelAIVibeModel(params.model, isInpaintMode)
+    && vibeImages.some(item => item.isTemporarilyDisabled !== true);
 
   return (
     <Box sx={{ p: 0 }}>
+      {/* 角色控件继续使用本面板的状态，由词条编辑器安排折叠入口与内容的位置。 */}
+      <CharacterControlPanel
+        params={params}
+        handleParamChange={handleParamChange}
+        expandedPanels={expandedPanels}
+        onExpandedPanelsChange={onExpandedPanelsChange}
+        characterTabs={characterTabs}
+        handleAddCharacterTab={handleAddCharacterTab}
+        handleDeleteCharacterTab={handleDeleteCharacterTab}
+        handleMoveUpCharacterTab={handleMoveUpCharacterTab}
+        handleMoveDownCharacterTab={handleMoveDownCharacterTab}
+        handleCharacterDataChange={handleCharacterDataChange}
+        handleOpenCharacterEditor={handleOpenCharacterEditor}
+        handleCharacterToggleDisabled={handleCharacterToggleDisabled}
+        isV5Model={isNovelAIV5Model(params.model)}
+        renderPromptPanel={renderPromptPanel}
+      />
       <Snackbar open={toast.open} autoHideDuration={3000} onClose={handleCloseToast} anchorOrigin={{ vertical: 'top', horizontal: 'center' }}>
         <Alert onClose={handleCloseToast} severity={toast.severity} sx={{ width: '100%' }}>{toast.message}</Alert>
       </Snackbar>
 
-      {/* 模型选择与基础参数 Accordion */}
-      <Accordion
-        expanded={expandedPanels.basic}
-        onChange={(_, isExpanded) => onExpandedPanelsChange('basic', isExpanded)}
-        disableGutters
-        sx={{ boxShadow: 'none', '&::before': { display: 'none' }, borderRadius: 2, overflow: 'hidden', '&.Mui-expanded': { margin: 0 } }}
-      >
-        <AccordionSummary
-          expandIcon={<ExpandMoreIcon />}
-          sx={{
-            minHeight: 40,
-            backgroundColor: expandedPanels.basic ? 'action.hover' : 'transparent',
-          }}
-        >
-          <Box sx={{ display: 'flex', alignItems: 'center' }}>
-            <TuneIcon sx={{ mr: 1, color: 'text.secondary', opacity: 0.7 }} />
-            <Typography variant="subtitle2" fontWeight="medium">{t('painting.workspace.parameters.modelAndBasic')}</Typography>
-          </Box>
-        </AccordionSummary>
-        <AccordionDetails sx={{ px: 1, pb: 1, pt: 1 }}>
-          <FormControl fullWidth variant="outlined" size="small" sx={{ mt: 1 }}>
+      {/* 常用设置直接展开，用留白区分模型和参数，不再套收折标题。 */}
+      <Box component="section" aria-label={t('painting.workspace.parameters.modelAndBasic')} sx={{ mt: 0.75, pt: 2.5, borderTop: 1, borderColor: 'divider' }}>
+        <Box sx={{ mb: 0.5 }}>
+          <FormControl fullWidth variant="outlined" size="small" sx={{ minWidth: 0 }}>
             <InputLabel id="model-select-label">{t('painting.workspace.parameters.aiModel')}</InputLabel>
             <Select
               labelId="model-select-label"
+              label={t('painting.workspace.parameters.aiModel')}
               value={params.model}
               onChange={(e) => handleParamChange('model', e.target.value)}
-              label={t('painting.workspace.parameters.aiModel')}
+              renderValue={(selected) => modelOptions.find((option) => option.value === selected)?.label || selected}
+              sx={{ height: 44, fontSize: '0.9375rem', borderRadius: 1.5 }}
             >
               {modelOptions.map((option) => (
                 <MenuItem key={option.value} value={option.value}>
@@ -1591,7 +1697,12 @@ const ParameterPanel = ({
               ))}
             </Select>
           </FormControl>
-
+        </Box>
+          <Box sx={{ pb: 2.5 }}>
+          {restoredMask && <Alert severity="info" sx={{ mb: 1 }}
+            action={<Button color="inherit" size="small" onClick={() => setRestoredMask(null)}>{t('gallery.versionWorkspace.clearMask')}</Button>}>
+            {t('gallery.versionWorkspace.maskRestored')}
+          </Alert>}
           {isNovelAIV5Model(params.model) && (
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
               {t('painting.workspace.parameters.modelV5Limitations')}
@@ -1600,6 +1711,7 @@ const ParameterPanel = ({
 
           <BasicParameters
               studioGenerationLimits={studioGenerationLimits}
+            resolutionAction={resolutionAction}
               params={{ ...normalizeNovelAISmeaParams(params), isV4Model: isV4Model(params.model) }}
               handleParamChange={handleParamChange}
               handleSeedChange={handleSeedChange}
@@ -1610,18 +1722,14 @@ const ParameterPanel = ({
               handleInputBlur={handleInputBlur}
               handleSizePresetClick={handleSizePresetClick}
               handleClearSeed={handleClearSeed}
-              handleRefreshSeed={handleRefreshSeed}
               handleSmeaChange={handleSmeaChange}
               handleDynChange={handleDynChange}
               handleResetParamsConfirm={handleResetParamsConfirm}
-              expandedPanels={expandedPanels}
-              onExpandedPanelsChange={onExpandedPanelsChange}
-              onReferenceImageChange={handleReferenceImageChange}
+              parameterToolbarContainer={parameterToolbarContainer}
               isV5Model={isNovelAIV5Model(params.model)}
-              imageReferenceDisabled={hasActiveVibes}
           />
-        </AccordionDetails>
-      </Accordion>
+        </Box>
+      </Box>
 
       <ImageParameterPanel
           params={{ ...normalizeNovelAISmeaParams(params), isV4Model: isV4Model(params.model) }}
@@ -1655,19 +1763,18 @@ const ParameterPanel = ({
           onDownloadZip={handleDownloadZip}
           handleVibeV4FileUpload={handleVibeV4FileUpload}
           onReferenceImageChange={handleReferenceImageChange}
-          characterTabs={characterTabs}
-          handleCharacterDataChange={handleCharacterDataChange}
-          handleOpenCharacterEditor={handleOpenCharacterEditor}
-          handleAddCharacterTab={handleAddCharacterTab}
-          handleDeleteCharacterTab={handleDeleteCharacterTab}
-          handleMoveUpCharacterTab={handleMoveUpCharacterTab}
-          handleMoveDownCharacterTab={handleMoveDownCharacterTab}
+          referenceImages={referenceImages}
+          imageImportRequest={imageImportRequest}
+          onImageImportHandled={onImageImportHandled}
+          setReferenceImages={setReferenceImages}
           renderEditSummary={renderEditSummary}
           editorKey={editorKey} editorOpen={editorOpen} handleCloseEditor={handleCloseEditor}
           directorToolParams={directorToolParams}
           handleVibeToggleDisabled={handleVibeToggleDisabled}
-          handleCharacterToggleDisabled={handleCharacterToggleDisabled}
-          vibeDisabled={hasImageReference}
+          vibeDisabled={hasImageReference || !isNovelAIVibeModel(params.model, isInpaintMode)}
+          vibeBlockedMessageKey={isInpaintMode && isV4Model(params.model)
+            ? 'painting.workspace.parameters.vibeBlockedByInpaint'
+            : undefined}
           imageReferenceDisabled={hasActiveVibes}
           isV5Model={isNovelAIV5Model(params.model)}
       />

@@ -14,6 +14,7 @@ import {
   Slider,
   Stack,
   Typography,
+  Tooltip,
   useTheme,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
@@ -32,6 +33,11 @@ import {
   Redo as RedoIcon,
   Tune as TuneIcon,
   Undo as UndoIcon,
+  BookmarkBorder as BookmarkBorderIcon,
+  Close as CloseIcon,
+  Check as CheckIcon,
+  DoneAll as DoneAllIcon,
+  Star as StarIcon,
 } from '@mui/icons-material';
 import { saveAs } from 'file-saver';
 import InpaintControls from './InpaintControls';
@@ -41,6 +47,7 @@ import {
   createInitialViewportRect,
   fitSceneToStage,
   getAspectRatio,
+  getRectCenter,
   moveViewportRect,
   normalizeViewportRect,
   pointInRect,
@@ -63,6 +70,7 @@ import {
   mergePatchIntoContentCanvas,
 } from '../tools/InpaintTools/exportUtils';
 import { createInpaintMaskCanvas, createInpaintMaskData } from '../tools/InpaintTools/maskUtils';
+import { createMaskGrid, drawMaskGrid, drawMaskBrushCursor, snapPoint, MASK_CELL_SIZE } from '../tools/InpaintTools/maskBrush';
 import { useI18n } from '@/i18n/I18nProvider';
 
 const DESKTOP_DEFAULT_MODE = 'paint';
@@ -469,10 +477,13 @@ const EmptyStateCard = ({ generatedItems, onOpenUpload, onOpenSourcePicker, onQu
       onDrop={onDrop}
       sx={{
         flex: 1,
+        minHeight: 0,
+        overflowY: 'auto',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
-        justifyContent: 'center',
+        justifyContent: 'safe center',
+        '& > *': { flexShrink: 0 },
         borderRadius: 2,
         border: (theme) => `1px dashed ${dragActive ? theme.palette.primary.main : theme.palette.divider}`,
         backgroundColor: (theme) => dragActive ? alpha(theme.palette.primary.main, 0.08) : theme.palette.background.paper,
@@ -487,10 +498,10 @@ const EmptyStateCard = ({ generatedItems, onOpenUpload, onOpenSourcePicker, onQu
       </Typography>
 
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
-        <Button variant="contained" startIcon={<AddPhotoAlternateIcon />} onClick={onOpenUpload}>
+        <Button variant="contained" startIcon={<AddPhotoAlternateIcon />} onClick={onOpenUpload} sx={{ whiteSpace: 'nowrap' }}>
           {t('painting.workspace.inpaint.clickToUpload')}
         </Button>
-        <Button variant="outlined" startIcon={<CollectionsIcon />} onClick={onOpenSourcePicker}>
+        <Button variant="outlined" startIcon={<CollectionsIcon />} onClick={onOpenSourcePicker} sx={{ whiteSpace: 'nowrap' }}>
           {t('painting.workspace.inpaint.selectFromGalleryShort')}
         </Button>
       </Stack>
@@ -512,7 +523,7 @@ const EmptyStateCard = ({ generatedItems, onOpenUpload, onOpenSourcePicker, onQu
                   '&:hover': { transform: 'translateY(-2px)' },
                 }}
               >
-                <Box component="img" src={item.src} alt={t('painting.workspace.inpaint.recentImageAlt', { index: index + 1 })} sx={{ width: '100%', height: 76, display: 'block', objectFit: 'cover' }} />
+                <Box component="img" src={item.src} alt={t('painting.workspace.inpaint.recentImageAlt', { index: index + 1 })} sx={{ width: '100%', height: 120, display: 'block', objectFit: 'contain' }} />
               </Paper>
             ))}
           </Box>
@@ -559,6 +570,9 @@ const InpaintWorkspacePanel = forwardRef(({
   const historyResetAfterFitRef = useRef(false);
   const displayCanvasRef = useRef(null);
   const overlayCanvasRef = useRef(null);
+  const brushCursorCanvasRef = useRef(null);
+  const brushPointerRef = useRef(null);
+  const paintPointerIdRef = useRef(null);
   const fileInputRef = useRef(null);
   const pinchRef = useRef(null);
   const sessionBaseCanvasRef = useRef(null);
@@ -572,7 +586,8 @@ const InpaintWorkspacePanel = forwardRef(({
   const [toolMode, setToolMode] = useState(DESKTOP_DEFAULT_MODE);
   const [paintTarget, setPaintTarget] = useState(MASK_DRAW_TARGET);
   const [interactionMode, setInteractionMode] = useState(isMobile ? MOBILE_DEFAULT_MODE : DESKTOP_DEFAULT_MODE);
-  const [maskBrushSize, setMaskBrushSize] = useState(28);
+  const [maskBrushSize, setMaskBrushSize] = useState(32);
+  const [maskBrushShape, setMaskBrushShape] = useState('circle');
   const [imageBrushSize, setImageBrushSize] = useState(28);
   const [maskOverlayColor, setMaskOverlayColor] = useState('#ff4d4f');
   const [maskOverlayOpacity, setMaskOverlayOpacity] = useState(0.35);
@@ -670,7 +685,7 @@ const InpaintWorkspacePanel = forwardRef(({
       return;
     }
 
-    setMaskBrushSize(value);
+    setMaskBrushSize(Math.max(8, Math.min(520, Math.round(value / MASK_CELL_SIZE) * MASK_CELL_SIZE)));
   }, [paintTarget]);
 
   const handleActiveOverlayOpacityChange = useCallback((value) => {
@@ -1052,6 +1067,28 @@ const InpaintWorkspacePanel = forwardRef(({
     };
   }, []);
 
+  const updateBrushCursor = useCallback((point) => {
+    brushPointerRef.current = point;
+    const ctx = configureStageCanvas(brushCursorCanvasRef.current, stageSize.width, stageSize.height);
+    const mode = isMobile ? interactionMode : toolMode;
+    if (!ctx || !point || paintTarget !== MASK_DRAW_TARGET || !['paint', 'erase'].includes(mode)
+      || pendingPatch || isGenerationLocked || dragState) return;
+
+    drawMaskBrushCursor({
+      ctx,
+      point: screenToWorldPoint(point, sceneTransform),
+      size: maskBrushSize,
+      shape: maskBrushShape,
+      sceneTransform,
+      color: maskOverlayColor,
+      erase: mode === 'erase',
+    });
+  }, [dragState, interactionMode, isGenerationLocked, isMobile, maskBrushShape, maskBrushSize, maskOverlayColor, paintTarget, pendingPatch, sceneTransform, stageSize, toolMode]);
+
+  useEffect(() => {
+    updateBrushCursor(brushPointerRef.current);
+  }, [updateBrushCursor]);
+
   const zoomScene = useCallback((factor, anchorPoint) => {
     setSceneTransform((prev) => {
       const nextScale = clamp(prev.scale * factor, 0.08, 12);
@@ -1398,13 +1435,15 @@ const InpaintWorkspacePanel = forwardRef(({
   }, [commitHistorySnapshot, paintTarget, pendingPatch]);
 
   const exportWorkspace = useCallback(async (background, shouldExportToGallery = false) => {
-    if (!contentCanvasRef.current) {
+    // 导出与生成共用合成结果，保留单独图层中的绘画笔迹及其扩展范围。
+    const sourceSnapshot = buildSourceContentSnapshot();
+    if (!sourceSnapshot?.canvas) {
       showNotification?.(t('painting.workspace.inpaint.nothingToExport'), 'warning');
       return null;
     }
 
     const exportResult = exportContentCanvas({
-      contentCanvas: contentCanvasRef.current,
+      contentCanvas: sourceSnapshot.canvas,
       background,
     });
 
@@ -1430,7 +1469,7 @@ const InpaintWorkspacePanel = forwardRef(({
     saveAs(blob, fileName);
     showNotification?.(t('painting.workspace.inpaint.fileExported'), 'success');
     return exportResult;
-  }, [onExportToGallery, showNotification, sourceImage, t]);
+  }, [buildSourceContentSnapshot, onExportToGallery, showNotification, sourceImage, t]);
 
   const startUploadFlow = useCallback(() => {
     fileInputRef.current?.click();
@@ -1470,7 +1509,7 @@ const InpaintWorkspacePanel = forwardRef(({
   }, [importFile, showNotification, t]);
 
   const handleStagePointerDown = useCallback((event) => {
-    if (!hasSourceImage || isGenerationLocked) {
+    if (!hasSourceImage || isGenerationLocked || stateRef.current.draftStroke || event.isPrimary === false) {
       return;
     }
 
@@ -1559,20 +1598,24 @@ const InpaintWorkspacePanel = forwardRef(({
     const activeMode = isMobile ? interactionMode : toolMode;
 
     if (activeMode === 'paint' || activeMode === 'erase') {
-      setDraftStroke({
+      const nextStroke = {
         type: 'path',
         target: paintTarget,
+        shape: maskBrushShape,
         mode: activeMode === 'erase' ? 'erase' : 'paint',
         size: activeBrushSize,
         color: activeOverlayColor,
         opacity: activeOverlayOpacity,
         points: [worldPoint],
-      });
+      };
+      paintPointerIdRef.current = event.pointerId;
+      stateRef.current.draftStroke = nextStroke;
+      setDraftStroke(nextStroke);
       return;
     }
 
     if (activeMode === 'rect') {
-      setDraftStroke({
+      const nextStroke = {
         type: 'rect',
         target: paintTarget,
         mode: 'paint',
@@ -1586,11 +1629,15 @@ const InpaintWorkspacePanel = forwardRef(({
           width: 0,
           height: 0,
         },
-      });
+      };
+      paintPointerIdRef.current = event.pointerId;
+      stateRef.current.draftStroke = nextStroke;
+      setDraftStroke(nextStroke);
     }
-  }, [activeBrushSize, activeOverlayColor, activeOverlayOpacity, getPointerPoint, hasSourceImage, interactionMode, isGenerationLocked, isMobile, paintTarget, pendingPatch, sceneTransform, toolMode, viewportRect]);
+  }, [activeBrushSize, activeOverlayColor, activeOverlayOpacity, getPointerPoint, hasSourceImage, interactionMode, isGenerationLocked, isMobile, maskBrushShape, paintTarget, pendingPatch, sceneTransform, toolMode, viewportRect]);
 
   const handleGlobalPointerMove = useCallback((event) => {
+    if (paintPointerIdRef.current !== null && paintPointerIdRef.current !== event.pointerId) return;
     const point = getPointerPoint(event);
     const {
       dragState: currentDragState,
@@ -1644,17 +1691,28 @@ const InpaintWorkspacePanel = forwardRef(({
     }
 
     if (currentDraftStroke?.type === 'path') {
-      const worldPoint = screenToWorldPoint(point, currentSceneTransform);
-      setDraftStroke((prev) => {
-        if (!prev?.points) {
-          return prev;
+      // 蒙版保留浏览器合并的采样点，快速移动也能沿完整轨迹补齐网格。
+      const samples = getStrokeTarget(currentDraftStroke) === MASK_DRAW_TARGET
+        ? event.getCoalescedEvents?.() : null;
+      const worldPoints = (samples?.length ? samples : [event]).map((sample) => (
+        screenToWorldPoint(getPointerPoint(sample), currentSceneTransform)
+      ));
+      const points = [...currentDraftStroke.points];
+      for (const worldPoint of worldPoints) {
+        if (getStrokeTarget(currentDraftStroke) === MASK_DRAW_TARGET) {
+          const diameter = currentDraftStroke.size / MASK_CELL_SIZE;
+          const previous = points[points.length - 1];
+          const previousCell = snapPoint(previous.x, previous.y, diameter);
+          const nextCell = snapPoint(worldPoint.x, worldPoint.y, diameter);
+          if (previousCell.x === nextCell.x && previousCell.y === nextCell.y) continue;
         }
-
-        return {
-          ...prev,
-          points: [...prev.points, worldPoint],
-        };
-      });
+        points.push(worldPoint);
+      }
+      if (points.length === currentDraftStroke.points.length) return;
+      const nextStroke = { ...currentDraftStroke, points };
+      // 高频 move 后可能还没渲染；松手时必须读到完整的最后一段。
+      stateRef.current.draftStroke = nextStroke;
+      setDraftStroke(nextStroke);
       return;
     }
 
@@ -1665,20 +1723,18 @@ const InpaintWorkspacePanel = forwardRef(({
       const width = Math.abs(worldPoint.x - currentDraftStroke.start.x);
       const height = Math.abs(worldPoint.y - currentDraftStroke.start.y);
 
-      setDraftStroke((prev) => {
-        if (!prev) {
-          return prev;
-        }
-
-        return {
-          ...prev,
-          rect: { x, y, width, height },
-        };
-      });
+      const nextStroke = { ...currentDraftStroke, rect: { x, y, width, height } };
+      stateRef.current.draftStroke = nextStroke;
+      setDraftStroke(nextStroke);
     }
   }, [getPointerPoint]);
 
-  const handleGlobalPointerUp = useCallback(() => {
+  const handleGlobalPointerUp = useCallback((event) => {
+    if (event?.type === 'pointerup') {
+      if (paintPointerIdRef.current !== null && paintPointerIdRef.current !== event.pointerId) return;
+      // 浏览器可能在新坐标直接发出 up，不能依赖额外一次 move 补齐笔迹。
+      if (stateRef.current.draftStroke) handleGlobalPointerMove(event);
+    }
     const {
       dragState: currentDragState,
       draftStroke: currentDraftStroke,
@@ -1717,7 +1773,10 @@ const InpaintWorkspacePanel = forwardRef(({
 
     setDraftStroke(null);
     setDragState(null);
-  }, [applySnapAfterSceneMove, applySnapAfterViewportMove, commitHistorySnapshot]);
+    paintPointerIdRef.current = null;
+    stateRef.current.draftStroke = null;
+    stateRef.current.dragState = null;
+  }, [applySnapAfterSceneMove, applySnapAfterViewportMove, commitHistorySnapshot, handleGlobalPointerMove]);
 
   const updateCompareSliderFromClientX = useCallback((clientX) => {
     const stageRect = stageContainerRef.current?.getBoundingClientRect();
@@ -1790,15 +1849,34 @@ const InpaintWorkspacePanel = forwardRef(({
 
     window.addEventListener('pointermove', handleGlobalPointerMove);
     window.addEventListener('pointerup', handleGlobalPointerUp);
+    const cancelPointer = () => {
+      const activeDrag = stateRef.current.dragState;
+      if (activeDrag?.startSceneTransform) setSceneTransform(activeDrag.startSceneTransform);
+      if (activeDrag?.startRect) setViewportRect(activeDrag.startRect);
+      stateRef.current.draftStroke = null;
+      stateRef.current.dragState = null;
+      paintPointerIdRef.current = null;
+      setDraftStroke(null);
+      setDragState(null);
+    };
+    const cancelOnEscape = (event) => {
+      if (event.key === 'Escape') cancelPointer();
+    };
+    window.addEventListener('pointercancel', cancelPointer);
+    window.addEventListener('blur', handleGlobalPointerUp);
+    window.addEventListener('keydown', cancelOnEscape);
 
     return () => {
       window.removeEventListener('pointermove', handleGlobalPointerMove);
       window.removeEventListener('pointerup', handleGlobalPointerUp);
+      window.removeEventListener('pointercancel', cancelPointer);
+      window.removeEventListener('blur', handleGlobalPointerUp);
+      window.removeEventListener('keydown', cancelOnEscape);
     };
   }, [handleGlobalPointerMove, handleGlobalPointerUp, isPointerInteractionActive]);
 
   const handleStageWheel = useCallback((event) => {
-    if (!hasSourceImage || isMobile || isGenerationLocked) {
+    if (!hasSourceImage || !viewportRect || isMobile || isGenerationLocked) {
       return;
     }
 
@@ -1816,7 +1894,8 @@ const InpaintWorkspacePanel = forwardRef(({
     if (insideViewport) {
       zoomGlobal(factor, point);
     } else {
-      zoomScene(factor, point);
+      // 选框使用舞台坐标，框外缩放时固定框中心对应的图像位置。
+      zoomScene(factor, getRectCenter(viewportRect));
     }
   }, [getPointerPoint, hasSourceImage, isGenerationLocked, isMobile, pendingPatch, viewportRect, zoomGlobal, zoomScene]);
 
@@ -1840,6 +1919,12 @@ const InpaintWorkspacePanel = forwardRef(({
     const handleTouchStart = (event) => {
       if (event.touches.length === 2) {
         event.preventDefault();
+        // 双指只用于缩放，不把第二根手指接到未完成的笔迹上。
+        paintPointerIdRef.current = null;
+        stateRef.current.draftStroke = null;
+        stateRef.current.dragState = null;
+        setDraftStroke(null);
+        setDragState(null);
         const rect = container.getBoundingClientRect();
         const center = getTouchCenter(event.touches[0], event.touches[1]);
         pinchRef.current = {
@@ -2017,10 +2102,13 @@ const InpaintWorkspacePanel = forwardRef(({
     }
 
     if (!pendingPatch && showMaskPreview && viewportRect && hasSourceImage) {
-      const worldRect = screenRectToWorldRect(viewportRect, sceneTransform);
       const sourceSnapshot = buildSourceContentSnapshot();
 
       if (sourceSnapshot?.canvas && sourceSnapshot?.bounds) {
+        const worldRect = snapWorldRectToContent(
+          screenRectToWorldRect(viewportRect, sceneTransform), sourceSnapshot.bounds, 5, sceneTransform.scale
+        );
+        const previewRect = worldRectToScreenRect(worldRect, sceneTransform);
         const maskCanvas = createInpaintMaskCanvas({
           contentCanvas: sourceSnapshot.canvas,
           contentBounds: sourceSnapshot.bounds,
@@ -2034,33 +2122,28 @@ const InpaintWorkspacePanel = forwardRef(({
 
         overlayCtx.save();
         overlayCtx.globalAlpha = MASK_PREVIEW_OPACITY;
-        overlayCtx.drawImage(maskPreviewCanvas, viewportRect.x, viewportRect.y, viewportRect.width, viewportRect.height);
+        overlayCtx.drawImage(maskPreviewCanvas, previewRect.x, previewRect.y, previewRect.width, previewRect.height);
         overlayCtx.restore();
       }
     } else {
-      const previewCanvas = createOffscreenCanvas(stageSize.width, stageSize.height);
-      const previewCtx = previewCanvas.getContext('2d');
-
-      maskPreviewStrokes.forEach((stroke) => {
-        drawPreviewStroke({
-          ctx: previewCtx,
-          stroke,
-          sceneTransform,
-          overlayColor: maskOverlayColor,
-          overlayOpacity: maskOverlayOpacity,
-        });
+      const visibleWorldRect = screenRectToWorldRect({ x: 0, y: 0, width: stageSize.width, height: stageSize.height }, sceneTransform);
+      const grid = createMaskGrid(maskPreviewStrokes, visibleWorldRect);
+      drawMaskGrid({
+        ctx: overlayCtx,
+        mask: grid,
+        worldRect: visibleWorldRect,
+        outputWidth: stageSize.width,
+        outputHeight: stageSize.height,
+        color: maskOverlayColor,
+        opacity: maskOverlayOpacity,
+        outline: true,
       });
-
-      overlayCtx.save();
-      overlayCtx.globalAlpha = maskOverlayOpacity;
-      overlayCtx.drawImage(previewCanvas, 0, 0, stageSize.width, stageSize.height);
-      overlayCtx.restore();
     }
   }, [buildSourceContentSnapshot, compareSliderPosition, draftStroke, expandPixels, hasSourceImage, imageOverlayColor, imageOverlayOpacity, maskOverlayColor, maskOverlayOpacity, outputResolution, patchFeather, pendingPatch, sceneTransform, showMaskPreview, stageSize, strokes, theme.palette.background.default, theme.palette.info.main, viewportRect]);
 
   useImperativeHandle(ref, () => ({
-    importImageSource: async (source) => {
-      await importSourceImage(source);
+    importImageSource: async (source, checkOwner) => {
+      await importSourceImage(source, checkOwner);
       return true;
     },
     hasSourceImage: () => hasSourceImage,
@@ -2207,6 +2290,15 @@ const InpaintWorkspacePanel = forwardRef(({
     )
     : null;
 
+  const actionButtonSx = {
+    minWidth: isMobile ? 36 : 0,
+    minHeight: 36,
+    px: isMobile ? 0.5 : 1,
+    whiteSpace: 'nowrap',
+    flexShrink: 0,
+    '& .MuiButton-startIcon': { ml: 0, mr: isMobile ? 0 : 0.5 },
+  };
+
   return (
     <Box
       ref={rootRef}
@@ -2241,7 +2333,7 @@ const InpaintWorkspacePanel = forwardRef(({
           borderColor: 'divider',
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 1, flexWrap: 'wrap' }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 1, flexShrink: 0, minWidth: 0, flexWrap: isMobile ? 'nowrap' : 'wrap' }}>
           <Box sx={{ display: { xs: 'none', md: 'block' } }}>
             <Typography variant="subtitle1" fontWeight={600}>{t('painting.workspace.inpaint.title')}</Typography>
             <Typography variant="caption" color="text.secondary">
@@ -2257,19 +2349,16 @@ const InpaintWorkspacePanel = forwardRef(({
           </Box>
 
           {hasSourceImage && (
-            <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', gap: 0.5 }}>
-              <Button aria-label={t('painting.workspace.inpaint.clearContent')} size="small" color="error" variant="outlined" startIcon={<DeleteSweepIcon />} onClick={clearWorkspace}
-                sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } } }}>
-                <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t('painting.workspace.inpaint.clearContent')}</Box>
-              </Button>
-              <Button aria-label={t('painting.workspace.inpaint.replaceSource')} size="small" variant="outlined" startIcon={<AddPhotoAlternateIcon />} onClick={startUploadFlow}
-                sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } } }}>
-                <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t('painting.workspace.inpaint.replaceSource')}</Box>
-              </Button>
-              <Button aria-label={t('painting.workspace.inpaint.selectFromGalleryShort')} size="small" variant="outlined" startIcon={<CollectionsIcon />} onClick={() => setSourcePickerOpen(true)}
-                sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } } }}>
-                <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t('painting.workspace.inpaint.selectFromGalleryShort')}</Box>
-              </Button>
+            <Stack direction="row" spacing={0.5} sx={{ minWidth: 0, overflowX: 'auto', touchAction: 'pan-x' }}>
+              {[
+                { key: 'clearContent', icon: <DeleteSweepIcon />, action: clearWorkspace, color: 'error' },
+                { key: 'replaceSource', icon: <AddPhotoAlternateIcon />, action: startUploadFlow },
+                { key: 'selectFromGalleryShort', icon: <CollectionsIcon />, action: () => setSourcePickerOpen(true) },
+              ].map(({ key, icon, action, color }) => <Tooltip key={key} title={t(`painting.workspace.inpaint.${key}`)}>
+                <span style={{ display: 'inline-flex' }}><Button aria-label={t(`painting.workspace.inpaint.${key}`)} size="small" color={color || 'primary'} variant="outlined" startIcon={icon} onClick={action} sx={actionButtonSx}>
+                  {!isMobile && t(`painting.workspace.inpaint.${key}`)}
+                </Button></span>
+              </Tooltip>)}
             </Stack>
           )}
         </Box>
@@ -2296,6 +2385,9 @@ const InpaintWorkspacePanel = forwardRef(({
             ref={handleStageContainerRef}
             data-drop-zone="inpaint"
             onPointerDown={handleStagePointerDown}
+            onPointerUp={handleGlobalPointerUp}
+            onPointerMove={(event) => updateBrushCursor(event.target.tagName === 'CANVAS' ? getPointerPoint(event) : null)}
+            onPointerLeave={() => updateBrushCursor(null)}
             onContextMenu={(event) => event.preventDefault()}
             onWheel={handleStageWheel}
             sx={{
@@ -2304,6 +2396,7 @@ const InpaintWorkspacePanel = forwardRef(({
               position: 'relative',
               overflow: 'hidden',
               touchAction: 'none',
+              cursor: paintTarget === MASK_DRAW_TARGET && ['paint', 'erase'].includes(isMobile ? interactionMode : toolMode) && !pendingPatch && !isGenerationLocked && !dragState ? 'none' : undefined,
               overscrollBehavior: 'contain',
               borderRadius: 2,
               backgroundColor: 'background.default',
@@ -2318,6 +2411,7 @@ const InpaintWorkspacePanel = forwardRef(({
           >
             <canvas ref={displayCanvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} />
             <canvas ref={overlayCanvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} />
+            <canvas ref={brushCursorCanvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
 
             {previewGenerationActive && (
               <Paper
@@ -2405,6 +2499,7 @@ const InpaintWorkspacePanel = forwardRef(({
                     color: 'text.primary',
                     fontSize: 12,
                     fontWeight: 600,
+                    whiteSpace: 'nowrap',
                   }}
                 >
                   {outputResolution.width} × {outputResolution.height}
@@ -2530,21 +2625,19 @@ const InpaintWorkspacePanel = forwardRef(({
                 borderColor: alpha(theme.palette.divider, 0.2),
                 pointerEvents: 'auto',
                 zIndex: 10,
+                maxWidth: 'calc(100% - 24px)',
               }}
             >
-              <Stack direction="row" spacing={0.5}>
-                <Button aria-label={t('painting.workspace.inpaint.transparentBackground')} size="small" variant="outlined" startIcon={<FileDownloadIcon />} onClick={() => exportWorkspace('transparent', false)}
-                  sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } }, minWidth: { xs: 32, sm: 'auto' }, px: { xs: 0.5, sm: 1 } }}>
-                  <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t('painting.workspace.inpaint.transparentBackground')}</Box>
-                </Button>
-                <Button aria-label={t('painting.workspace.inpaint.whiteBackground')} size="small" variant="outlined" startIcon={<FileDownloadIcon />} onClick={() => exportWorkspace('white', false)}
-                  sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } }, minWidth: { xs: 32, sm: 'auto' }, px: { xs: 0.5, sm: 1 } }}>
-                  <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t('painting.workspace.inpaint.whiteBackground')}</Box>
-                </Button>
-                <Button aria-label={t('painting.workspace.inpaint.toGallery')} size="small" variant="contained" startIcon={<ImageIcon />} onClick={() => exportWorkspace('transparent', true)}
-                  sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } }, minWidth: { xs: 32, sm: 'auto' }, px: { xs: 0.5, sm: 1 } }}>
-                  <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t('painting.workspace.inpaint.toGallery')}</Box>
-                </Button>
+              <Stack direction="row" spacing={0.5} sx={{ overflowX: 'auto', touchAction: 'pan-x' }}>
+                {[
+                  { key: 'transparentBackground', icon: <FileDownloadIcon />, action: () => exportWorkspace('transparent', false) },
+                  { key: 'whiteBackground', icon: <FileDownloadIcon />, action: () => exportWorkspace('white', false) },
+                  { key: 'toGallery', icon: <ImageIcon />, action: () => exportWorkspace('transparent', true), variant: 'contained' },
+                ].map(({ key, icon, action, variant }) => <Tooltip key={key} title={t(`painting.workspace.inpaint.${key}`)}>
+                  <span style={{ display: 'inline-flex' }}><Button aria-label={t(`painting.workspace.inpaint.${key}`)} size="small" variant={variant || 'outlined'} startIcon={icon} onClick={action} sx={actionButtonSx}>
+                    {!isMobile && t(`painting.workspace.inpaint.${key}`)}
+                  </Button></span>
+                </Tooltip>)}
               </Stack>
             </Paper>
 
@@ -2565,31 +2658,21 @@ const InpaintWorkspacePanel = forwardRef(({
                 borderColor: alpha(theme.palette.divider, 0.2),
                 pointerEvents: 'auto',
                 zIndex: 10,
+                maxWidth: isMobile ? 'calc(100% - 16px)' : 'calc(100% - 64px)',
               }}
             >
-              <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', gap: 0.5 }}>
-                <Button aria-label={t('painting.workspace.inpaint.undo')} size="small" variant="outlined" startIcon={<UndoIcon />} onClick={handleUndo} disabled={!historyState.canUndo || Boolean(pendingPatch)}
-                  sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } }, minWidth: { xs: 32, sm: 'auto' }, px: { xs: 0.5, sm: 1 } }}>
-                  <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t('painting.workspace.inpaint.undo')}</Box>
-                </Button>
-                <Button aria-label={t('painting.workspace.inpaint.redo')} size="small" variant="outlined" startIcon={<RedoIcon />} onClick={handleRedo} disabled={!historyState.canRedo || Boolean(pendingPatch)}
-                  sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } }, minWidth: { xs: 32, sm: 'auto' }, px: { xs: 0.5, sm: 1 } }}>
-                  <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t('painting.workspace.inpaint.redo')}</Box>
-                </Button>
-                <Button aria-label={t('painting.workspace.inpaint.previewMask')} size="small" variant={showMaskPreview ? 'contained' : 'outlined'} startIcon={<PreviewIcon />} onClick={() => setShowMaskPreview((prev) => !prev)}
-                  disabled={Boolean(pendingPatch)}
-                  sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } }, minWidth: { xs: 32, sm: 'auto' }, px: { xs: 0.5, sm: 1 } }}>
-                  <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t('painting.workspace.inpaint.previewMask')}</Box>
-                </Button>
-                <Button size="small" variant="outlined" startIcon={<DeleteSweepIcon />} onClick={handleClearActiveLayer}
-                  disabled={Boolean(pendingPatch) || !activeLayerHasStrokes}
-                  sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } }, minWidth: { xs: 32, sm: 'auto' }, px: { xs: 0.5, sm: 1 } }}>
-                  <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{clearActiveLayerLabel}</Box>
-                </Button>
-                <Button aria-label={t('painting.workspace.inpaint.resetView')} size="small" variant="outlined" startIcon={<FitScreenIcon />} onClick={() => fitStageToContent({ recordHistory: true })}
-                  sx={{ '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.5 } }, minWidth: { xs: 32, sm: 'auto' }, px: { xs: 0.5, sm: 1 } }}>
-                  <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t('painting.workspace.inpaint.resetView')}</Box>
-                </Button>
+              <Stack direction="row" spacing={0.5} sx={{ overflowX: 'auto', touchAction: 'pan-x', '& > span': { display: 'inline-flex', flexShrink: 0 } }}>
+                {[
+                  { label: t('painting.workspace.inpaint.undo'), icon: <UndoIcon />, action: handleUndo, disabled: !historyState.canUndo || Boolean(pendingPatch) },
+                  { label: t('painting.workspace.inpaint.redo'), icon: <RedoIcon />, action: handleRedo, disabled: !historyState.canRedo || Boolean(pendingPatch) },
+                  { label: t('painting.workspace.inpaint.previewMask'), icon: <PreviewIcon />, action: () => setShowMaskPreview((prev) => !prev), disabled: Boolean(pendingPatch), variant: showMaskPreview ? 'contained' : 'outlined' },
+                  { label: clearActiveLayerLabel, icon: <DeleteSweepIcon />, action: handleClearActiveLayer, disabled: Boolean(pendingPatch) || !activeLayerHasStrokes },
+                  { label: t('painting.workspace.inpaint.resetView'), icon: <FitScreenIcon />, action: () => fitStageToContent({ recordHistory: true }) },
+                ].map(({ label, icon, action, disabled, variant }) => <Tooltip key={label} title={label}><span>
+                  <Button aria-label={label} size="small" variant={variant || 'outlined'} startIcon={icon} onClick={action} disabled={disabled} sx={actionButtonSx}>
+                    {!isMobile && label}
+                  </Button>
+                </span></Tooltip>)}
               </Stack>
             </Paper>
 
@@ -2598,7 +2681,7 @@ const InpaintWorkspacePanel = forwardRef(({
               onPointerDown={(e) => e.stopPropagation()}
               onWheel={(e) => e.stopPropagation()}
               sx={{
-                display: { xs: 'none', sm: 'block' },
+                display: isMobile ? 'none' : 'block',
                 position: 'absolute',
                 right: { xs: 8, sm: 12 },
                 bottom: { xs: 8, sm: 12 },
@@ -2692,9 +2775,11 @@ const InpaintWorkspacePanel = forwardRef(({
                 onWheel={(e) => e.stopPropagation()}
                 sx={{
                   position: 'absolute',
-                  left: pendingPatchBarPosition ? pendingPatchBarPosition.left : PENDING_PATCH_BAR_MARGIN,
+                  // 手机操作条固定在画布边界内，避免选框靠边时被 translate 裁掉。
+                  left: isMobile ? PENDING_PATCH_BAR_MARGIN : pendingPatchBarPosition ? pendingPatchBarPosition.left : PENDING_PATCH_BAR_MARGIN,
+                  right: isMobile ? PENDING_PATCH_BAR_MARGIN : undefined,
                   top: pendingPatchBarPosition ? pendingPatchBarPosition.top : PENDING_PATCH_BAR_MARGIN,
-                  transform: 'translateX(-50%)',
+                  transform: isMobile ? 'none' : 'translateX(-50%)',
                   maxWidth: `calc(100% - ${PENDING_PATCH_BAR_MARGIN * 2}px)`,
                   px: 1,
                   py: 0.5,
@@ -2708,7 +2793,7 @@ const InpaintWorkspacePanel = forwardRef(({
                   whiteSpace: 'nowrap',
                 }}
               >
-                <Stack direction="row" spacing={0.75} alignItems="center">
+                <Stack direction="row" spacing={0.75} alignItems="center" sx={{ overflowX: 'auto', overflowY: 'hidden', minWidth: 0, touchAction: 'pan-x' }}>
                   {isMultiPatch && (
                     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0, flexShrink: 0 }}>
                       <IconButton
@@ -2733,7 +2818,7 @@ const InpaintWorkspacePanel = forwardRef(({
                   {isMultiPatch && (
                     <Stack spacing={0} sx={{ flexShrink: 0, minWidth: 0 }}>
                       <Typography variant="caption" fontWeight={700} color="text.primary" sx={{ lineHeight: 1.2 }}>
-                        {t('painting.workspace.inpaint.resultProgress', {
+                        {isMobile ? `${activePendingPatchIndex + 1} / ${pendingPatchCount}` : t('painting.workspace.inpaint.resultProgress', {
                           current: activePendingPatchIndex + 1,
                           total: pendingPatchCount,
                         })}
@@ -2761,8 +2846,8 @@ const InpaintWorkspacePanel = forwardRef(({
                     size="small"
                     onClick={() => setFeatherPopoverOpen((prev) => !prev)}
                     sx={{
-                      width: 32,
-                      height: 32,
+                      width: 36,
+                      height: 36,
                       borderRadius: 1,
                       flexShrink: 0,
                       border: '1px solid',
@@ -2832,67 +2917,22 @@ const InpaintWorkspacePanel = forwardRef(({
                     </ClickAwayListener>
                   </Popper>
 
-                  {isMultiPatch ? (
-                    <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
-                      <Button
-                        size="small"
-                        variant={isCurrentKept ? 'contained' : 'outlined'}
-                        color="info"
-                        onClick={handleKeepCurrentPatch}
-                        sx={{ minWidth: 0, px: 1, borderRadius: 1.5 }}
-                      >
-                        {t('painting.workspace.inpaint.keep')}
-                      </Button>
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        color="error"
-                        onClick={handleDiscardCurrentPatch}
-                        sx={{ minWidth: 0, px: 1, borderRadius: 1.5 }}
-                      >
-                        {t('painting.workspace.inpaint.discard')}
-                      </Button>
-                      <Button
-                        size="small"
-                        variant={isCurrentPrimary ? 'contained' : 'outlined'}
-                        color="success"
-                        onClick={handleSetPrimaryPatch}
-                        sx={{ minWidth: 0, px: 1, borderRadius: 1.5 }}
-                      >
-                        {t('painting.workspace.inpaint.primary')}
-                      </Button>
-                      <Button
-                        size="small"
-                        variant="contained"
-                        color="primary"
-                        onClick={handleFinishSession}
-                        sx={{ minWidth: 0, px: 1, borderRadius: 1.5 }}
-                      >
-                        {t('painting.workspace.inpaint.finish')}
-                      </Button>
-                    </Stack>
-                  ) : (
-                    <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
-                      <Button
-                        size="small"
-                        variant="contained"
-                        color="success"
-                        onClick={handleApplySinglePatch}
-                        sx={{ minWidth: 0, px: 1.5, borderRadius: 1.5 }}
-                      >
-                        {t('painting.workspace.inpaint.apply')}
-                      </Button>
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        color="error"
-                        onClick={handleDiscardCurrentPatch}
-                        sx={{ minWidth: 0, px: 1.5, borderRadius: 1.5 }}
-                      >
-                        {t('painting.workspace.inpaint.discard')}
-                      </Button>
-                    </Stack>
-                  )}
+                  <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+                    {(isMultiPatch ? [
+                      { key: 'keep', icon: <BookmarkBorderIcon />, action: handleKeepCurrentPatch, color: 'info', variant: isCurrentKept ? 'contained' : 'outlined' },
+                      { key: 'discard', icon: <CloseIcon />, action: handleDiscardCurrentPatch, color: 'error' },
+                      { key: 'primary', icon: <StarIcon />, action: handleSetPrimaryPatch, color: 'success', variant: isCurrentPrimary ? 'contained' : 'outlined' },
+                      { key: 'finish', icon: <DoneAllIcon />, action: handleFinishSession, color: 'primary', variant: 'contained' },
+                    ] : [
+                      { key: 'apply', icon: <CheckIcon />, action: handleApplySinglePatch, color: 'success', variant: 'contained' },
+                      { key: 'discard', icon: <CloseIcon />, action: handleDiscardCurrentPatch, color: 'error' },
+                    ]).map(({ key, icon, action, color, variant }) => <Tooltip key={key} title={t(`painting.workspace.inpaint.${key}`)}>
+                      <span style={{ display: 'inline-flex' }}><Button aria-label={t(`painting.workspace.inpaint.${key}`)} size="small" variant={variant || 'outlined'} color={color}
+                        startIcon={isMobile ? icon : undefined} onClick={action} sx={{ ...actionButtonSx, borderRadius: 1.5 }}>
+                        {!isMobile && t(`painting.workspace.inpaint.${key}`)}
+                      </Button></span>
+                    </Tooltip>)}
+                  </Stack>
                 </Stack>
               </Paper>
             )}
@@ -2909,6 +2949,8 @@ const InpaintWorkspacePanel = forwardRef(({
         interactionMode={interactionMode}
         onInteractionModeChange={setInteractionMode}
         brushSize={activeBrushSize}
+        brushShape={maskBrushShape}
+        onBrushShapeChange={setMaskBrushShape}
         onBrushSizeChange={handleActiveBrushSizeChange}
         brushSizeLabel={activeBrushSizeLabel}
         overlayColor={activeOverlayColor}

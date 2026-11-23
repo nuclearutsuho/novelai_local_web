@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { generateImage } from './ImageGenerationService';
 import batchController from '../tools/BatchGeneration/BatchGenerationService';
 import apiClient from '@/utils/ApiClient';
-import { runStudioBatch } from '@/utils/StudioBatchFlow.mjs';
-import { currentStorageScope } from '@/utils/userStorage.mjs';
-import { revokeObjectUrl } from '@/utils/mediaAssets';
+import { createClientId } from '@/utils/browserCapabilities.mjs';
+import { runStudioBatch } from '../../../utils/StudioBatchFlow.mjs';
+import { currentStorageScope } from '../../../utils/userStorage.mjs';
+import { revokeObjectUrl } from '../../../utils/mediaAssets.js';
 import {
   createGenerationError,
   GENERATION_ERROR_CODES,
@@ -31,7 +32,7 @@ const useImageGeneration = () => {
   const generatingRef = useRef(0);
   const batchIdRef = useRef('');
   const batchOwnerRef = useRef('');
-  const mountedRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const startGeneration = useCallback(async (params) => {
     const owner = currentStorageScope();
@@ -64,6 +65,8 @@ const useImageGeneration = () => {
           },
         );
       }
+      if (result.saveError) window.dispatchEvent(new CustomEvent('novelai:image-save-failed'));
+      if (result.versionError) window.dispatchEvent(new CustomEvent('novelai:version-save-failed'));
 
       setGenerationStatus({
         ...createIdleStatus(),
@@ -75,6 +78,10 @@ const useImageGeneration = () => {
         id: `${Date.now()}-${params.index ?? 0}`,
         studioRequestId: result.studioRequestId || null,
         studioDirectorReceipt: result.studioDirectorReceipt || null,
+        saveError: result.saveError || null,
+        savedFile: result.savedFile || null,
+        version: result.version || null,
+        versionError: result.versionError || null,
         src: result.imageUrl || result.image,
         originalSrc: result.downloadUrl || result.imageUrl || result.image,
         downloadSrc: result.downloadUrl || result.imageUrl || result.image,
@@ -118,8 +125,8 @@ const useImageGeneration = () => {
     if (batchIdRef.current || generatingRef.current) throw Object.assign(new Error('已有生成正在进行'), { code: 'STUDIO_TASK_PENDING' });
     const owner = currentStorageScope();
     batchOwnerRef.current = owner;
-    const batchSize = Math.min(apiClient.isStudio() ? 64 : 16, Math.max(1, Number.parseInt(params.batchSize, 10) || 1));
-    const batchId = crypto.randomUUID();
+    const batchSize = Math.min(apiClient.isStudio() ? 64 : 8, Math.max(1, Number.parseInt(params.batchSize, 10) || 1));
+    const batchId = createClientId();
     batchIdRef.current = batchId;
     if (apiClient.isStudio() && !params.imageToImage?.directorTools?.active) {
       try {
@@ -135,6 +142,7 @@ const useImageGeneration = () => {
     batchController.initialize(batchSize);
     batchController.setParams(params);
     setBatchStatus({ ...batchController.getStatus() });
+    let versionContext = params.version_context;
 
     while (batchController.shouldContinue()) {
       if (!mountedRef.current) break;
@@ -146,6 +154,7 @@ const useImageGeneration = () => {
       try {
         const imageResult = await startGeneration({
           ...batchController.getParams(),
+          version_context: versionContext,
           batch_id: batchId,
           index: imageIndex,
           batch_size: batchSize,
@@ -159,6 +168,19 @@ const useImageGeneration = () => {
         batchController.completeCurrentImage(true);
         setBatchStatus({ ...batchController.getStatus() });
         if (typeof onImageGenerated === 'function') onImageGenerated(imageResult);
+        if (versionContext && imageResult.version) {
+          params.onVersionCreated?.(imageResult.version);
+          if (!versionContext.parent_version_id) versionContext = { ...versionContext, parent_version_id: imageResult.version.version_id };
+        }
+        if (imageResult.saveError || imageResult.versionError) {
+          batchController.cancel();
+          setBatchStatus({ ...batchController.getStatus() });
+          break;
+        }
+        // 直连 Flask 的连续生成合同要求相邻请求至少间隔 15 秒；Studio 由自己的队列节流。
+        if (!apiClient.isStudio() && batchController.config.bufferTime > 0 && batchController.shouldContinue()) {
+          await batchController.wait(batchController.config.bufferTime);
+        }
 
       } catch (error) {
         if (!mountedRef.current || currentStorageScope() !== owner) break;

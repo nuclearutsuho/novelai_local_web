@@ -1,4 +1,5 @@
 'use client'
+import { userStorage } from '@/utils/userStorage.mjs';
 
 import { useState, useEffect, useRef } from 'react';
 import { Wifi, WifiOff, Gamepad2, ArrowRight } from 'lucide-react';
@@ -76,7 +77,7 @@ export default function NotFound() {
   
   // 从localStorage加载最高分
   useEffect(() => {
-    const savedHighScore = localStorage.getItem('snakeHighScore');
+    const savedHighScore = userStorage.getItem('snakeHighScore');
     if (savedHighScore) {
       setHighScore(parseInt(savedHighScore, 10));
     }
@@ -256,7 +257,7 @@ export default function NotFound() {
         setIsGameOver(true);
         if (currentScore > highScore) {
           setHighScore(currentScore);
-          localStorage.setItem('snakeHighScore', currentScore.toString());
+          userStorage.setItem('snakeHighScore', currentScore.toString());
         }
         return;
       }

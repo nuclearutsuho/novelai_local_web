@@ -1,37 +1,30 @@
 // PromptPanel.js
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback } from 'react'; // Added useCallback
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'; // Added useCallback
 import {
   Box,
   Tabs,
   Tab,
-  TextField,
   Typography,
-  Accordion,
-  AccordionSummary,
-  AccordionDetails,
   IconButton,
   Tooltip,
-  Chip,
   CircularProgress,
   Button,
   Snackbar,
   Alert,
 } from '@mui/material';
 import {
-  ExpandMore as ExpandMoreIcon,
   ContentCopy as CopyIcon,
   Delete as ClearIcon,
-  Lightbulb as LightbulbIcon,
-  Add as AddIcon,
   Book as BookIcon,
   Save as SaveIcon,
   OpenInFull as OpenInFullIcon,
   Casino as CasinoIcon,
+  InfoOutlined as InfoIcon,
 } from '@mui/icons-material';
 import apiClient from '../../utils/ApiClient';
-import { currentStorageScope } from '../../utils/userStorage.mjs';
+import { copyTextToClipboard } from '@/utils/browserCapabilities.mjs';
 import { useI18n } from '@/i18n/I18nProvider';
 
 // 导入提示词编辑器组件
@@ -52,7 +45,82 @@ import RandomPromptConfig from './RandomPromptConfig/RandomPromptConfig';
 import { forwardPaintingPanelError } from './Generation/errorRecords.mjs';
 import { getEnabledNovelAICharacterPromptTexts } from './PromptEditor/novelAIImageTokenizer.mjs';
 import { getPublicToolErrorMessageKey } from '@/utils/publicToolErrors.mjs';
+import usePromptSuggestions from './PromptEditor/usePromptSuggestions';
+import PromptSuggestions from './PromptEditor/PromptSuggestions';
+import InlinePromptInput from './PromptEditor/InlinePromptInput';
+import PromptEditorSettings from './PromptEditor/PromptEditorSettings';
+import usePromptEditorSettings from './PromptEditor/usePromptEditorSettings';
+import { NOVELAI_V5_MEDIUM_MODEL_ID } from './utils/novelAIV5Params.mjs';
+import { downloadNotesExport } from './noteExport.mjs';
 
+const promptInputFrameSx = {
+  position: 'relative',
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) auto',
+  '--prompt-outline': (theme) => theme.palette.divider,
+  '&:hover': { '--prompt-outline': (theme) => theme.palette.text.secondary },
+  '&:focus-within': { '--prompt-outline': (theme) => theme.palette.primary.main },
+  '& > .prompt-editor-input': {
+    gridColumn: '1 / -1',
+    border: 0,
+    '&:focus-within': { boxShadow: 'none' },
+  },
+};
+
+const promptActionsSx = {
+  position: 'relative',
+  display: 'flex',
+  alignItems: 'center',
+  gap: 0.5,
+  px: 0.5,
+  minHeight: 38,
+  '& .MuiIconButton-root': { width: 34, height: 34, p: 0.75 },
+};
+
+/**
+ * 用一条连续圆角边界包住输入区和右下角按钮，左下角留给角色入口。
+ * @param {object} props 输入框、角色入口、按钮，以及外部使用的容器引用。
+ * @returns {React.ReactElement} 带阶梯轮廓的提示词编辑区。
+ */
+function PromptEditorFrame({ children, containerRef }) {
+  const [outline, setOutline] = useState('');
+  useLayoutEffect(() => {
+    const frame = containerRef.current;
+    const actions = frame.querySelector('.prompt-editor-actions');
+    let outlineFrame = 0;
+    const updateOutline = () => {
+      const frameRect = frame.getBoundingClientRect();
+      const actionsRect = actions.getBoundingClientRect();
+      const right = frameRect.width - 0.5;
+      const bottom = frameRect.height - 0.5;
+      const stepX = actionsRect.left - frameRect.left + 0.5;
+      const stepY = actionsRect.top - frameRect.top + 0.5;
+      // 输入框和按钮共用一条路径，避免多个边框在转角处重叠。
+      setOutline(`M 6.5 0.5 H ${right - 6} Q ${right} 0.5 ${right} 6.5 V ${bottom - 6} Q ${right} ${bottom} ${right - 6} ${bottom} H ${stepX + 6} Q ${stepX} ${bottom} ${stepX} ${bottom - 6} V ${stepY + 6} Q ${stepX} ${stepY} ${stepX - 6} ${stepY} H 6.5 Q 0.5 ${stepY} 0.5 ${stepY - 6} V 6.5 Q 0.5 0.5 6.5 0.5 Z`);
+    };
+    updateOutline();
+    // 模式切换时输入区先显示再排版，将轮廓更新合并到下一帧，避免观察回调内再次刷新布局。
+    const observer = new ResizeObserver(() => { cancelAnimationFrame(outlineFrame); outlineFrame = requestAnimationFrame(updateOutline); });
+    observer.observe(frame);
+    observer.observe(actions);
+    return () => { observer.disconnect(); cancelAnimationFrame(outlineFrame); };
+  }, [containerRef]);
+
+  return (
+    <Box sx={promptInputFrameSx} ref={containerRef}>
+      <Box component="svg" className="prompt-editor-outline" aria-hidden="true" focusable="false" sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 1, fill: 'none', stroke: 'var(--prompt-outline)', strokeWidth: 1 }}>
+        <path d={outline} />
+      </Box>
+      {children}
+    </Box>
+  );
+}
+
+/**
+ * 编辑总提示词，并在输入框下方显示参数区提供的角色控件。
+ * @param {object} props 总提示词、编辑回调及角色折叠入口和内容。
+ * @returns {React.ReactElement} 提示词编辑区。
+ */
 const PromptPanel = ({
   positivePrompt,
   negativePrompt,
@@ -63,40 +131,49 @@ const PromptPanel = ({
   onError = null,
   model,
   characterTabs = [],
+  characterControlSummary = null,
+  characterControlContent = null,
 }) => {
   const { t } = useI18n();
-  const ownerScope = useRef(currentStorageScope());
-  const activeRef = useRef(true);
-  const isCurrent = useCallback(() => activeRef.current && ownerScope.current === currentStorageScope(), []);
-  useEffect(() => {
-    activeRef.current = true;
-    return () => { activeRef.current = false; };
-  }, []);
   const [tabValue, setTabValue] = useState(0);
-  const effectiveTabValue = tabValue;
-  const [expanded, setExpanded] = useState(true);
-  const [suggestedTags, setSuggestedTags] = useState([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [currentInput, setCurrentInput] = useState('');
+  const isV5Medium = model === NOVELAI_V5_MEDIUM_MODEL_ID;
+  const effectiveTabValue = isV5Medium && tabValue === 1 ? 0 : tabValue;
   const [cursorPosition, setCursorPosition] = useState(0);
 
   const [notesDialogOpen, setNotesDialogOpen] = useState(false);
   const [notes, setNotes] = useState([]);
+  const [noteGroups, setNoteGroups] = useState([]);
   const [isLoadingNotes, setIsLoadingNotes] = useState(false);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'info' });
+
+  const copyPrompt = async (text) => {
+    try {
+      await copyTextToClipboard(text || '');
+      setSnackbar({ open: true, message: t('common.copied'), severity: 'success' });
+    } catch {
+      setSnackbar({ open: true, message: t('common.copyFailed'), severity: 'error' });
+    }
+  };
 
   const [randomPromptDialogOpen, setRandomPromptDialogOpen] = useState(false);
   const [randomPromptEnabled, setRandomPromptEnabled] = useState(false);
   const [randomPromptConfig, setRandomPromptConfig] = useState(null);
 
   const [expandedPromptDialogOpen, setExpandedPromptDialogOpen] = useState(false);
+  const { inlinePreview: inlinePreviewEnabled, suggestionsEnabled, setSetting } = usePromptEditorSettings();
   const [activeTabForDialog, setActiveTabForDialog] = useState(0);
 
   const [lastCursorPosition, setLastCursorPosition] = useState(null);
 
   const textFieldRef = useRef(null);
-  const debounceTimerRef = useRef(null);
+  const promptInputRef = useRef(null);
+  const suggestions = usePromptSuggestions({
+    value: effectiveTabValue === 0 ? positivePrompt : negativePrompt,
+    onChange: effectiveTabValue === 0 ? onPositivePromptChange : onNegativePromptChange,
+    inputRef: promptInputRef,
+    enabled: suggestionsEnabled && effectiveTabValue < 2 && !expandedPromptDialogOpen,
+  });
 
   // Define checkRandomPromptStatus using useCallback
   const checkRandomPromptStatus = useCallback(async () => {
@@ -122,9 +199,17 @@ const PromptPanel = ({
     checkRandomPromptStatus();
   }, [checkRandomPromptStatus]); // Call the memoized function
 
+  useEffect(() => {
+    if (isV5Medium && tabValue === 1) {
+      // 切换模型或账号时回到可用页签，避免继续编辑不会进入请求的字段。
+      setTabValue(0);
+      setActiveTabForDialog(0);
+    }
+  }, [isV5Medium, tabValue]);
+
   const handleTabChange = (event, newValue) => {
     setTabValue(newValue);
-    setSuggestedTags([]);
+    suggestions.close();
   };
 
   // 处理打开随机提示词配置对话框
@@ -136,18 +221,6 @@ const PromptPanel = ({
   const handleCloseRandomPromptDialog = () => {
     setRandomPromptDialogOpen(false);
     checkRandomPromptStatus(); // Re-fetch config when dialog closes
-  };
-
-  // 提取当前标签
-  const extractCurrentTag = (text, position) => {
-    if (!text || position === undefined || position === null) return '';
-    const safePosition = Math.min(Math.max(0, position), text.length);
-    const textBeforeCursor = text.substring(0, safePosition);
-    const lastCommaIndex = Math.max(
-      textBeforeCursor.lastIndexOf(','),
-      textBeforeCursor.lastIndexOf('，')
-    );
-    return textBeforeCursor.substring(lastCommaIndex + 1).trim();
   };
 
   // 处理插入随机提示词标记
@@ -179,127 +252,17 @@ const PromptPanel = ({
     }, 0);
   };
 
-  // 处理输入变化
-  const handleTextFieldChange = (e, updateFn) => {
-    const newValue = e.target.value;
-    if (typeof updateFn === 'function') {
-      updateFn(newValue);
-    }
-
-    const cursorPos = e.target.selectionStart !== null ? e.target.selectionStart : 0;
-    setCursorPosition(cursorPos);
-    setLastCursorPosition(cursorPos);
-
-    try {
-      if (newValue) {
-        const currentTag = extractCurrentTag(newValue, cursorPos);
-        if (currentTag !== currentInput) {
-          setCurrentInput(currentTag);
-        }
-        if (debounceTimerRef.current) {
-          clearTimeout(debounceTimerRef.current);
-          debounceTimerRef.current = null;
-        }
-        if (currentTag && currentTag.trim()) {
-          debounceTimerRef.current = setTimeout(() => {
-            fetchSuggestedTags(currentTag.trim());
-          }, 1000);
-        } else {
-          setSuggestedTags([]);
-        }
-      } else {
-        setCurrentInput('');
-        setSuggestedTags([]);
-        if (debounceTimerRef.current) {
-          clearTimeout(debounceTimerRef.current);
-          debounceTimerRef.current = null;
-        }
-      }
-    } catch (error) {
-      console.error('Error in handleTextFieldChange:', error);
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-    }
+  const handleTextFieldChange = (event, updateFn) => {
+    updateFn(event.target.value);
+    setCursorPosition(event.target.selectionStart);
+    setLastCursorPosition(event.target.selectionStart);
+    suggestions.updateFromInput(event.currentTarget, event.nativeEvent);
   };
 
-  const handleTextFieldClick = (e) => {
-    const cursorPos = e.target.selectionStart !== null ? e.target.selectionStart : 0;
-    setCursorPosition(cursorPos);
-    setLastCursorPosition(cursorPos);
-  };
-
-  const fetchSuggestedTags = async (tagText) => {
-    if (!tagText) return;
-    setIsLoading(true);
-    try {
-      const data = await apiClient.getPrompt(tagText, model);
-      if (data && data.tags && Array.isArray(data.tags)) {
-        const topEightTags = data.tags.slice(0, 8).map(item => ({
-          name: item.tag_name || item.tag,
-          category: item.d_category || item.category || 'general'
-        })).filter(item => item.name);
-        setSuggestedTags(topEightTags);
-      }
-    } catch (error) {
-      console.error("Error fetching tags:", error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleReplaceSuggestion = (suggestion) => {
-    const isPositive = effectiveTabValue === 0;
-    const prompt = isPositive ? positivePrompt : negativePrompt;
-    const updateFn = isPositive ? onPositivePromptChange : onNegativePromptChange;
-    if (typeof updateFn !== 'function') return;
-
-    if (!prompt) {
-      updateFn(suggestion + ', ');
-      setTimeout(() => {
-        if (textFieldRef.current) {
-          const inputElement = textFieldRef.current.querySelector('textarea');
-          if (inputElement) {
-            inputElement.focus();
-            inputElement.selectionStart = suggestion.length + 2;
-            inputElement.selectionEnd = suggestion.length + 2;
-          }
-        }
-      }, 0);
-      return;
-    }
-
-    const textBeforeCursor = prompt.substring(0, cursorPosition);
-    const textAfterCursor = prompt.substring(cursorPosition);
-
-    const lastCommaIndex = Math.max(
-      textBeforeCursor.lastIndexOf(','),
-      textBeforeCursor.lastIndexOf('，')
-    );
-
-    let newText;
-    if (lastCommaIndex === -1) {
-      newText = suggestion + ', ' + textAfterCursor;
-    } else {
-      const textBeforeTag = prompt.substring(0, lastCommaIndex + 1);
-      newText = textBeforeTag + ' ' + suggestion + ', ' + textAfterCursor;
-    }
-
-    updateFn(newText);
-    setSuggestedTags([]);
-
-    const newCursorPos = newText.length - textAfterCursor.length;
-    setTimeout(() => {
-      if (textFieldRef.current) {
-        const inputElement = textFieldRef.current.querySelector('textarea');
-        if (inputElement) {
-          inputElement.focus();
-          inputElement.selectionStart = newCursorPos;
-          inputElement.selectionEnd = newCursorPos;
-        }
-      }
-    }, 0);
+  const handleTextFieldSelect = (event) => {
+    setCursorPosition(event.target.selectionStart);
+    setLastCursorPosition(event.target.selectionStart);
+    suggestions.inputProps.onSelect(event);
   };
 
   const handleClearPrompt = () => {
@@ -313,7 +276,7 @@ const PromptPanel = ({
       }
     } else if (effectiveTabValue === 2) {
     }
-    setSuggestedTags([]);
+    suggestions.close();
   };
 
   const handleOpenExpandedDialog = (tabIndex) => {
@@ -359,15 +322,14 @@ const PromptPanel = ({
   };
 
   const fetchNotes = async () => {
-    if (!isCurrent()) return;
     setIsLoadingNotes(true);
     try {
       const response = await apiClient.getTexts();
-      if (!isCurrent()) return;
       setNotes(response.texts || []);
+      setNoteGroups(response.groups || []);
+      return true;
     } catch (error) {
       console.error('Error fetching notes:', error);
-      if (!isCurrent()) return;
       const reported = forwardPaintingPanelError(onError, error, {
         source: 'prompt-notes',
         messageKey: 'painting.workspace.prompt.fetchNotesFailed',
@@ -380,17 +342,18 @@ const PromptPanel = ({
         });
       }
     } finally {
-      if (isCurrent()) setIsLoadingNotes(false);
+      setIsLoadingNotes(false);
     }
   };
 
   const handleSaveNote = () => {
     setSaveDialogOpen(true);
+    fetchNotes();
   };
 
-  const handleSaveNoteSubmit = async (title, imageUrl) => {
+  const handleSaveNoteSubmit = async (title, imageUrl, savedCharacterTabs, groupId) => {
     if (onSaveCurrentNote) {
-      const success = await onSaveCurrentNote(title, imageUrl);
+      const success = await onSaveCurrentNote(title, imageUrl, savedCharacterTabs, groupId);
       if (success) {
         setSaveDialogOpen(false); // 如果保存成功，关闭对话框
         if (notesDialogOpen) { // 如果笔记本是打开的，刷新它
@@ -406,7 +369,7 @@ const PromptPanel = ({
   const handleUseNote = (note) => {
     // 调用从 AIPaintingPage 传递过来的函数来应用笔记内容
     if (onApplyNoteContent) {
-      onApplyNoteContent(note);
+      if (onApplyNoteContent(note) === false) return;
     } else {
       // 旧的直接修改方式，如果 onApplyNoteContent 未提供，作为后备
       if (typeof onPositivePromptChange === 'function') {
@@ -454,7 +417,8 @@ const PromptPanel = ({
         editedNote.text_content1,
         editedNote.text_content2,
         editedNote.image_url,
-        editedNote.character_tabs // <--- 修复：确保传递 character_tabs
+        editedNote.character_tabs,
+        editedNote.group_id,
       );
 
       setSnackbar({
@@ -480,24 +444,15 @@ const PromptPanel = ({
   };
 
   const handleExportNotes = async () => {
-    if (!isCurrent()) return;
     try {
-      const response = await apiClient.exportTexts({ isCurrent });
-      if (!isCurrent()) return;
-      const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(response.texts));
-      const downloadAnchorNode = document.createElement('a');
-      downloadAnchorNode.setAttribute("href", dataStr);
-      downloadAnchorNode.setAttribute("download", "notes_export.json");
-      document.body.appendChild(downloadAnchorNode);
-      downloadAnchorNode.click();
-      downloadAnchorNode.remove();
+      const response = await apiClient.exportTexts();
+      await downloadNotesExport(response);
       setSnackbar({
         open: true,
         message: t('painting.workspace.prompt.notesExported'),
         severity: 'success'
       });
     } catch (error) {
-      if (!isCurrent()) return;
       forwardPaintingPanelError(onError, error, {
         source: 'note-export',
         messageKey: 'painting.workspace.prompt.exportNotesFailed',
@@ -511,17 +466,14 @@ const PromptPanel = ({
   };
 
   const handleImportNotes = () => {
-    if (!isCurrent()) return;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json';
     input.onchange = async (event) => {
-      if (!isCurrent()) return;
       const file = event.target.files[0];
       if (file) {
         const reader = new FileReader();
         reader.onload = async (e) => {
-          if (!isCurrent()) return;
           let content;
           try {
             content = JSON.parse(e.target.result);
@@ -537,8 +489,7 @@ const PromptPanel = ({
           }
 
           try {
-            await apiClient.importTexts(content, { isCurrent });
-            if (!isCurrent()) return;
+            await apiClient.importTexts(content);
             setSnackbar({
               open: true,
               message: t('painting.workspace.prompt.notesImported'),
@@ -546,7 +497,6 @@ const PromptPanel = ({
             });
             await fetchNotes();
           } catch (error) {
-            if (!isCurrent()) return;
             forwardPaintingPanelError(onError, error, {
               source: 'note-import',
               messageKey: 'painting.workspace.prompt.importNotesFailed',
@@ -568,41 +518,22 @@ const PromptPanel = ({
     setSnackbar({ ...snackbar, open: false });
   };
 
-  // The rest of the component's JSX remains the same, ensure that
-  // <RandomPromptConfig open={randomPromptDialogOpen} onClose={handleCloseRandomPromptDialog} ... />
-  // correctly uses the updated handleCloseRandomPromptDialog.
-
   return (
-    <Accordion
-      expanded={expanded}
-      onChange={() => setExpanded(!expanded)}
-      disableGutters
-      sx={{
-        boxShadow: 'none',
-        borderRadius: 2,
-        '&::before': {
-          display: 'none',
-        },
-      }}
+    <Box
+      component="section"
+      aria-label={t('painting.workspace.prompt.title')}
+      sx={{ minWidth: 0 }}
     >
-      <AccordionSummary
-        expandIcon={<ExpandMoreIcon />}
-        sx={{
-          minHeight: 42,
-          backgroundColor: theme => expanded ? theme.palette.primary.main : 'background.paper',
-          color: expanded ? 'white' : 'text.primary',
-          borderRadius: expanded ? '8px 8px 0 0' : 2,
-          transition: 'all 0.2s ease',
-        }}
-      >
-        <Typography variant="subtitle1" fontWeight="medium">
-          {t('painting.workspace.prompt.title')}
-        </Typography>
-      </AccordionSummary>
-
-      <AccordionDetails sx={{ p: 0 }}>
-        <Box sx={{ width: '100%' }}>
-          <Box sx={{ display: 'flex', alignItems: 'center' }}>
+          <Box sx={{
+            display: 'flex',
+            alignItems: 'center',
+            minHeight: 44,
+            gap: 0.5,
+            borderBottom: 1,
+            borderColor: 'divider',
+            '& .MuiIconButton-root': { width: 32, height: 36, p: 0.75, flexShrink: 0 },
+            '& .MuiIconButton-root .MuiSvgIcon-root': { fontSize: 20 },
+          }}>
             <Tabs
                 value={effectiveTabValue}
                 onChange={handleTabChange}
@@ -610,27 +541,32 @@ const PromptPanel = ({
                 scrollButtons="auto"
                 allowScrollButtonsMobile
                 sx={{
-                  minHeight: 48,
+                  minHeight: 44,
+                  minWidth: 0,
                   flex: 1,
                   '& .MuiTabs-indicator': {
-                    height: 3,
+                    height: 2,
                   },
                   '& .MuiTab-root': {
-                    minHeight: 48,
+                    minHeight: 44,
+                    minWidth: 48,
+                    px: 1,
+                    py: 0.5,
+                    fontSize: '0.9375rem',
                     fontWeight: 500,
                   },
                 }}
               >
                 <Tab label={t('painting.workspace.prompt.positiveTab')} />
-                <Tab label={t('painting.workspace.prompt.negativeTab')} />
+                <Tab label={t(isV5Medium ? 'painting.workspace.parameters.fixedNegativeTab' : 'painting.workspace.prompt.negativeTab')} disabled={isV5Medium} />
             </Tabs>
+            {isV5Medium && <Tooltip title={t('painting.workspace.parameters.modelV5MediumNegativeHelp')}><InfoIcon fontSize="small" /></Tooltip>}
             {(
               <Tooltip title={t('painting.workspace.prompt.randomPrompt')} arrow>
                 <IconButton
                   aria-label={t('painting.workspace.prompt.randomPrompt')}
                   onClick={handleOpenRandomPromptDialog}
-                  sx={{ mr: 1 }}
-                  color={randomPromptEnabled ? "secondary" : "default"}
+                  color={randomPromptEnabled ? "primary" : "default"}
                 >
                   <CasinoIcon />
                 </IconButton>
@@ -642,7 +578,6 @@ const PromptPanel = ({
                   <IconButton
                     aria-label={t('painting.workspace.prompt.notebook')}
                     onClick={handleOpenNotesDialog}
-                    sx={{ mr: 1 }}
                   >
                     <BookIcon />
                   </IconButton>
@@ -651,50 +586,41 @@ const PromptPanel = ({
                   <IconButton
                     aria-label={t('painting.workspace.prompt.saveToNotebook')}
                     onClick={handleSaveNote}
-                    sx={{ mr: 1 }}
-                    disabled={!positivePrompt && !negativePrompt}
+                    disabled={!positivePrompt && !negativePrompt && characterTabs.length === 0}
                   >
                     <SaveIcon />
                   </IconButton>
                 </Tooltip>
               </>
             )}
+            <PromptEditorSettings
+                previewEnabled={inlinePreviewEnabled}
+                onPreviewChange={(enabled) => setSetting('inlinePreview', enabled)}
+                suggestionsEnabled={suggestionsEnabled}
+                onSuggestionsChange={(enabled) => setSetting('suggestionsEnabled', enabled)}
+            />
           </Box>
 
-          <Box sx={{ p: 0.5 }}>
+          <Box sx={{ pt: 1.5 }}>
             {effectiveTabValue === 0 ? (
               <>
                 {
                   !expandedPromptDialogOpen && (
-                    <Box sx={{ position: 'relative' }} ref={textFieldRef}>
-                      <TextField
-                        multiline
-                        fullWidth
-                        minRows={6}
-                        maxRows={8}
+                    <PromptEditorFrame containerRef={textFieldRef}>
+                      <InlinePromptInput
+                        className="prompt-editor-input"
                         placeholder={t('painting.workspace.prompt.positivePlaceholder')}
                         value={positivePrompt}
+                        inputRef={promptInputRef}
+                        inputProps={{ ...suggestions.inputProps, onSelect: handleTextFieldSelect }}
                         onChange={(e) => handleTextFieldChange(e, onPositivePromptChange)}
-                        onClick={handleTextFieldClick}
-                        onSelect={(e) => handleTextFieldChange(e, onPositivePromptChange)} // Corrected to ensure cursor updates
-                        sx={{
-                          '& .MuiOutlinedInput-root': {
-                            borderRadius: 2,
-                          },
-                          '& .MuiInputBase-input': {
-                            fontFamily: '"Roboto Mono", monospace',
-                            fontSize: '0.95rem',
-                          }
-                        }}
+                        previewEnabled={inlinePreviewEnabled}
+                        randomPromptConfig={randomPromptConfig}
                       />
+                      <Box sx={{ minWidth: 0, pr: 1, display: 'flex', alignItems: 'center' }}>{characterControlSummary}</Box>
                       <Box
-                        sx={{
-                          position: 'absolute',
-                          right: 1,
-                          top: 1,
-                          display: 'flex',
-                          gap: 1,
-                        }}
+                        className="prompt-editor-actions"
+                        sx={promptActionsSx}
                       >
                         <Tooltip title={t('painting.workspace.prompt.expandEditor')} arrow>
                           <IconButton
@@ -725,88 +651,37 @@ const PromptPanel = ({
                           <IconButton
                             aria-label={t('painting.workspace.prompt.copyPositive')}
                             size="small"
-                            onClick={() => navigator.clipboard.writeText(positivePrompt || '')}
+                            onClick={() => copyPrompt(positivePrompt)}
                             sx={{ opacity: 0.6, '&:hover': { opacity: 1 } }}
                           >
                             <CopyIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>
                       </Box>
-                    </Box>
+                    </PromptEditorFrame>
                   )
                 }
 
-                {
-                  (!expandedPromptDialogOpen && (suggestedTags.length > 0 || isLoading) && currentInput) ? (
-                    <Box sx={{ mt: 1 }}>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ display: 'flex', alignItems: 'center', mb: 0.5 }}
-                      >
-                        <LightbulbIcon fontSize="small" sx={{ mr: 0.5, fontSize: 16 }} />
-                        {t('painting.workspace.prompt.matchingTagSuggestions')}
-                      </Typography>
-                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, minHeight: 32 }}>
-                        {isLoading ? (
-                          <CircularProgress size={20} />
-                        ) : (
-                          suggestedTags.map((tag, index) => (
-                            <Chip
-                              key={index}
-                              label={tag.name}
-                              size="small"
-                              onClick={() => handleReplaceSuggestion(tag.name)}
-                              icon={<AddIcon fontSize="small" />}
-                              variant="outlined"
-                              sx={{
-                                cursor: 'pointer',
-                                '&:hover': {
-                                  bgcolor: 'rgba(124, 77, 255, 0.1)',
-                                  borderColor: 'primary.main',
-                                },
-                              }}
-                            />
-                          ))
-                        )}
-                      </Box>
-                    </Box>
-                  ) : null
-                }
               </>
             ) : effectiveTabValue === 1 ? (
               <>
                 {
                   !expandedPromptDialogOpen && (
-                    <Box sx={{ position: 'relative' }} ref={textFieldRef}>
-                      <TextField
-                        multiline
-                        fullWidth
-                        minRows={6}
-                        maxRows={8}
+                    <PromptEditorFrame containerRef={textFieldRef}>
+                      <InlinePromptInput
+                        className="prompt-editor-input"
                         placeholder={t('painting.workspace.prompt.negativePlaceholder')}
                         value={negativePrompt}
+                        inputRef={promptInputRef}
+                        inputProps={{ ...suggestions.inputProps, onSelect: handleTextFieldSelect }}
                         onChange={(e) => handleTextFieldChange(e, onNegativePromptChange)}
-                        onClick={handleTextFieldClick} // Added for consistency
-                        onSelect={(e) => handleTextFieldChange(e, onNegativePromptChange)} // Added for consistency
-                        sx={{
-                          '& .MuiOutlinedInput-root': {
-                            borderRadius: 2,
-                          },
-                          '& .MuiInputBase-input': {
-                            fontFamily: '"Roboto Mono", monospace',
-                            fontSize: '0.95rem',
-                          }
-                        }}
+                        previewEnabled={inlinePreviewEnabled}
+                        randomPromptConfig={randomPromptConfig}
                       />
+                      <Box sx={{ minWidth: 0, pr: 1, display: 'flex', alignItems: 'center' }}>{characterControlSummary}</Box>
                       <Box
-                        sx={{
-                          position: 'absolute',
-                          right: 1,
-                          top: 1,
-                          display: 'flex',
-                          gap: 1,
-                        }}
+                        className="prompt-editor-actions"
+                        sx={promptActionsSx}
                       >
                         <Tooltip title={t('painting.workspace.prompt.expandEditor')} arrow>
                           <IconButton
@@ -837,60 +712,27 @@ const PromptPanel = ({
                           <IconButton
                             aria-label={t('painting.workspace.prompt.copyNegative')}
                             size="small"
-                            onClick={() => navigator.clipboard.writeText(negativePrompt || '')}
+                            onClick={() => copyPrompt(negativePrompt)}
                             sx={{ opacity: 0.6, '&:hover': { opacity: 1 } }}
                           >
                             <CopyIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>
                       </Box>
-                    </Box>
+                    </PromptEditorFrame>
                   )
                 }
 
-                {
-                  (!expandedPromptDialogOpen && (suggestedTags.length > 0 || isLoading) && currentInput) ? (
-                    <Box sx={{ mt: 1 }}>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ display: 'flex', alignItems: 'center', mb: 0.5 }}
-                      >
-                        <LightbulbIcon fontSize="small" sx={{ mr: 0.5, fontSize: 16 }} />
-                        {t('painting.workspace.prompt.matchingTagSuggestions')}
-                      </Typography>
-                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, minHeight: 32 }}>
-                        {isLoading ? (
-                          <CircularProgress size={20} />
-                        ) : (
-                          suggestedTags.map((tag, index) => (
-                            <Chip
-                              key={index}
-                              label={tag.name}
-                              size="small"
-                              onClick={() => handleReplaceSuggestion(tag.name)}
-                              icon={<AddIcon fontSize="small" />}
-                              variant="outlined"
-                              color="error"
-                              sx={{
-                                cursor: 'pointer',
-                                '&:hover': {
-                                  bgcolor: 'rgba(244, 67, 54, 0.1)',
-                                  borderColor: 'error.main',
-                                },
-                              }}
-                            />
-                          ))
-                        )}
-                      </Box>
-                    </Box>
-                  ) : null
-                }
               </>
             ) : null}
           </Box>
-        </Box>
-      </AccordionDetails>
+
+      {effectiveTabValue === 2 && characterControlSummary && (
+        <Box sx={{ pt: 0.5 }}>{characterControlSummary}</Box>
+      )}
+      {characterControlContent}
+
+      <PromptSuggestions suggestions={suggestions} />
 
       <ExpandedPromptDialog
         open={expandedPromptDialogOpen}
@@ -917,6 +759,9 @@ const PromptPanel = ({
             open={notesDialogOpen}
             onClose={() => setNotesDialogOpen(false)}
             notes={notes}
+            groups={noteGroups}
+            onBatchDeleteNotes={async titles => { await apiClient.deleteNotes(titles); await fetchNotes(); return true; }}
+            currentCharacterTabs={characterTabs}
             isLoading={isLoadingNotes}
             positivePrompt={positivePrompt}
             negativePrompt={negativePrompt}
@@ -936,6 +781,8 @@ const PromptPanel = ({
             positivePrompt={positivePrompt}
             negativePrompt={negativePrompt}
             extractActiveContent={extractActiveContent}
+            currentCharacterTabs={characterTabs}
+            groups={noteGroups}
           />
 
           <RandomPromptConfig
@@ -961,7 +808,7 @@ const PromptPanel = ({
           {snackbar.message}
         </Alert>
       </Snackbar>
-    </Accordion>
+    </Box>
   );
 };
 

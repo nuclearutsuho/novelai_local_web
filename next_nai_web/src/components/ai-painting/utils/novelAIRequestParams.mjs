@@ -11,13 +11,13 @@ export const buildNovelAIImageRequestParams = (params, isSmeaSupported) => ({
   model: params.model || 'nai-diffusion-3',
   positivePrompt: params.positivePrompt || '',
   negativePrompt: params.negativePrompt || '',
-  scale: params.guidanceScale || 5,
+  scale: params.guidanceScale ?? 5,
   steps: params.steps || 23,
   width: params.width || 1024,
   height: params.height || 1024,
   promptGuidanceRescale: params.promptGuidanceRescale || 0.0,
   noise_schedule: params.noiseSchedule || 'native',
-  seed: params.seed || Math.floor(Math.random() * 4294967295),
+  seed: params.seed === '' || params.seed == null ? Math.floor(Math.random() * 4294967295) : params.seed,
   sampler: params.sampler || 'k_euler',
   // V4+ 模型不支持 SMEA / SMEA DYN，请求层继续兜底，避免旧缓存值透传。
   sm: isSmeaSupported ? params.smea || false : false,
@@ -31,5 +31,11 @@ export const buildNovelAIImageRequestParams = (params, isSmeaSupported) => ({
   legacy_uc: params.legacy_uc || false,
   legacy_v3_extend: params.legacy_v3_extend || false,
   autoSmea: isSmeaSupported ? params.autoSmea || false : false,
-  use_upscale_credits: params.use_upscale_credits || false,
+  use_upscale_credits: Boolean(params.use_upscale_credits),
+  ...(params.image_tool ? {
+    image_tool: params.image_tool,
+    source_width: params.source_width,
+    source_height: params.source_height,
+    upscale_amount: params.upscale_amount,
+  } : {}),
 });

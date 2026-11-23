@@ -1,58 +1,27 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
-import LockableSlider from '@/components/muiWrappers/LockableSlider';
-import apiClient from '@/utils/ApiClient';
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import GenerationParameterBar from './GenerationParameterBar';
 import {
   Box,
   Typography,
   TextField,
-  Select,
-  MenuItem,
-  FormControl,
-  InputLabel,
   Button,
   Grid,
   IconButton,
-  Tooltip,
-  Accordion,
-  AccordionSummary,
-  AccordionDetails,
   Chip,
   InputAdornment,
-  FormControlLabel,
-  Checkbox,
-  FormGroup,
 } from '@mui/material';
 import {
-  ExpandMore as ExpandMoreIcon,
-  Refresh as RefreshIcon,
-  Info as InfoIcon,
-  Clear as ClearIcon,
-  Tune as TuneIcon,
   AspectRatio as AspectRatioIcon,
   KeyboardArrowUp as ArrowUpIcon,
   KeyboardArrowDown as ArrowDownIcon,
 } from '@mui/icons-material';
 import { useMediaQuery, useTheme } from '@mui/material';
-import ImageReferenceControl from './BasicParametersUI/ImageReferenceControl';
 import { setLargeImageMode, findClosestAllowedResolution } from '../../utils/parameterMapping';
-import {
-  NOVELAI_V5_STANDARD_MAX_STEPS,
-  isNovelAIDirectorReferenceModel,
-} from '../../utils/modelUtils';
+import { NOVELAI_V5_MEDIUM_DEFAULT_PARAMS, NOVELAI_V5_MEDIUM_MODEL_ID, NOVELAI_V5_STANDARD_MAX_STEPS } from '../../utils/modelUtils';
 import { useI18n } from '@/i18n/I18nProvider';
-
-// 采样算法选项
-const samplerOptions = [
-  { value: 'k_euler', label: 'Euler' },
-  { value: 'k_euler_ancestral', label: 'Euler Ancestral' },
-  { value: 'k_dpmpp_2s_ancestral', label: 'DPM++ 2S Ancestral' },
-  { value: 'k_dpmpp_2m_sde', label: 'DPM++ 2M SDE' },
-  { value: 'k_dpmpp_2m', label: 'DPM++ 2M' },
-  { value: 'k_dpmpp_sde', label: 'DPM++ SDE' },
-  { value: 'ddim_v3', label: 'DDIM' },
-];
 
 // 普通尺寸预设
 const standardSizePresets = [
@@ -68,36 +37,10 @@ const largeSizePresets = [
   { width: 1024, height: 1536, labelKey: 'painting.workspace.parameters.portraitSize' },
 ];
 
-// 噪声调度选项
-const noiseScheduleOptions = [
-  { value: 'native', labelKey: 'painting.workspace.parameters.noiseNative' },
-  { value: 'karras', labelKey: 'painting.workspace.parameters.noiseKarras' },
-  { value: 'exponential', labelKey: 'painting.workspace.parameters.noiseExponential' },
-  { value: 'polyexponential', labelKey: 'painting.workspace.parameters.noisePolyexponential' },
-];
-
-const compactOptionLabelSx = {
-  m: 0,
-  minHeight: 22,
-  '& .MuiCheckbox-root': { p: 0.35 },
-  '& .MuiCheckbox-root .MuiSvgIcon-root': { fontSize: 18 },
-};
-
-const compactOptionTextSx = {
-  fontSize: '0.75rem',
-  lineHeight: 1.2,
-};
-
-const compactInfoIconSx = {
-  ml: 0.35,
-  fontSize: 12,
-  opacity: 0.7,
-};
-
-
 const BasicParameters = ({
   studioGenerationLimits = null,
   params,
+  resolutionAction = null,
   handleParamChange,
   handleSeedChange,
   editing,
@@ -107,82 +50,64 @@ const BasicParameters = ({
   handleInputBlur,
   handleSizePresetClick,
   handleClearSeed,
-  handleRefreshSeed,
   handleSmeaChange,
   handleDynChange,
   handleResetParamsConfirm,
-  expandedPanels,
-  onExpandedPanelsChange,
-  onReferenceImageChange,
+  parameterToolbarContainer = null,
   isV5Model = false,
-  // 接收禁用状态
-  imageReferenceDisabled,
 }) => {
+  const fieldId = React.useId();
   const { t } = useI18n();
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
-  // 初始化状态，如果 params 中已有 use_upscale_credits 则同步
-  const [isLargeMode, setIsLargeMode] = useState(!!params.use_upscale_credits);
-  const standardMaxSteps = isV5Model && !apiClient.isStudio() ? NOVELAI_V5_STANDARD_MAX_STEPS : 28;
+  const isLargeMode = !!params.use_upscale_credits;
+  const isV5Medium = params.model === NOVELAI_V5_MEDIUM_MODEL_ID;
+  const standardMaxSteps = isV5Model ? NOVELAI_V5_STANDARD_MAX_STEPS : 28;
 
-  // 监听 params 变化，确保外部（如缓存加载）改变参数时，UI 状态能同步
   useEffect(() => {
-    const shouldBeLargeMode = !!params.use_upscale_credits;
-    if (isLargeMode !== shouldBeLargeMode) {
-      setIsLargeMode(shouldBeLargeMode);
-      setLargeImageMode(shouldBeLargeMode);
+    setLargeImageMode(isLargeMode);
+  }, [isLargeMode]);
+
+  useEffect(() => {
+    if (!isV5Medium) return;
+    Object.entries(NOVELAI_V5_MEDIUM_DEFAULT_PARAMS).forEach(([field, value]) => {
+      if (params[field] !== value) handleParamChange(field, value);
+    });
+  }, [handleParamChange, isV5Medium, params]);
+
+  // 按实际参数收紧范围，兼顾按钮切换、外部参数回传和缓存加载。
+  // 仅改变 Slider 的 max 会夹住圆点位置，右侧数值和生成请求仍可能保留旧步数。
+  useEffect(() => {
+    if (isLargeMode) return;
+
+    const [newWidth, newHeight] = findClosestAllowedResolution(params.width, params.height);
+    if (newWidth !== params.width || newHeight !== params.height) {
+      handleParamChange('width', newWidth);
+      handleParamChange('height', newHeight);
+      handleInputChange('width', newWidth.toString());
+      handleInputChange('height', newHeight.toString());
+    }
+    if (!studioGenerationLimits && params.steps > standardMaxSteps) {
+      handleParamChange('steps', standardMaxSteps);
     }
   }, [
     isLargeMode,
-    params.use_upscale_credits,
+    params.width,
+    params.height,
+    params.steps,
+    standardMaxSteps,
+    studioGenerationLimits,
+    handleParamChange,
+    handleInputChange,
   ]);
 
   const toggleLargeMode = () => {
-    const newMode = !isLargeMode;
-    setIsLargeMode(newMode);
-    setLargeImageMode(newMode);
-
-    // 启用大图模式时，将 use_upscale_credits 添加到 params 并设置为 true
-    handleParamChange('use_upscale_credits', newMode);
-
-    // 如果切换回小图模式，检查当前值是否越界并修正
-    if (!newMode) {
-      // 1. 检查并修正分辨率
-      // 这里的 findClosestAllowedResolution 已经在 setLargeImageMode 内部更新了允许列表，所以会返回符合小图模式的最接近值
-      const [newWidth, newHeight] = findClosestAllowedResolution(params.width, params.height);
-
-      if (newWidth !== params.width || newHeight !== params.height) {
-        handleParamChange('width', newWidth);
-        handleParamChange('height', newHeight);
-        // 更新输入框的临时状态，确保 UI 立刻刷新
-        handleInputChange('width', newWidth.toString());
-        handleInputChange('height', newHeight.toString());
-      }
-
-      // 2. 检查并修正步数
-      if (!apiClient.isStudio() && params.steps > standardMaxSteps) {
-        handleParamChange('steps', standardMaxSteps);
-      }
-    }
+    handleParamChange('use_upscale_credits', !isLargeMode);
   };
 
   const sizePresets = isLargeMode ? largeSizePresets : standardSizePresets;
   const maxResolution = isLargeMode ? 4096 : 2048;
-  // 大图开关不决定 Studio 步数权限；权限未加载时先显示免费范围。
-  const maxSteps = apiClient.isStudio() ? (studioGenerationLimits?.max_steps ?? 28)
-    : isLargeMode ? 50 : standardMaxSteps;
-  const isSmeaUnsupported = params.isV4Model;
-  // V4 及以上模型官方不支持 SMEA / SMEA DYN，UI 必须显示为关闭且不可交互。
-  const smeaChecked = isSmeaUnsupported ? false : Boolean(params.smea);
-  const dynChecked = isSmeaUnsupported ? false : Boolean(params.dyn);
-  const autoSmeaChecked = isSmeaUnsupported ? false : Boolean(params.autoSmea);
-  const smeaTooltip = isSmeaUnsupported
-    ? t('painting.workspace.parameters.smeaUnsupported')
-    : t('painting.workspace.parameters.smeaHelp');
-  const dynTooltip = isSmeaUnsupported
-    ? t('painting.workspace.parameters.smeaDynUnsupported')
-    : t('painting.workspace.parameters.smeaDynHelp');
-
+  const maxSteps = studioGenerationLimits?.max_steps ?? (isLargeMode ? 50 : standardMaxSteps);
   const adjustDimension = (field, delta) => {
     const baseValue = parseInt(editing[field] ? tempInputs[field] : params[field], 10);
     const fallbackValue = Number.isNaN(baseValue) ? params[field] : baseValue;
@@ -218,20 +143,46 @@ const BasicParameters = ({
     </InputAdornment>
   );
 
+  // 通过 Portal 移动控件位置，尺寸限制和所有参数修改仍由当前面板统一管理。
+  const parameterBar = <GenerationParameterBar
+    params={params}
+    maxSteps={maxSteps}
+    isV5Medium={isV5Medium}
+    handleParamChange={handleParamChange}
+    handleSeedChange={handleSeedChange}
+    handleClearSeed={handleClearSeed}
+    handleSmeaChange={handleSmeaChange}
+    handleDynChange={handleDynChange}
+    handleResetParamsConfirm={handleResetParamsConfirm}
+  />;
   return (
-    <Box sx={{ pt: 1 }}>
+    <Box sx={{
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 2,
+      pt: 1,
+      '& .MuiInputBase-root': { fontSize: '0.9375rem' },
+      '& .MuiOutlinedInput-root': { minHeight: 44 },
+      '& .MuiOutlinedInput-input': { py: 1.25 },
+    }}>
       {/* 图像尺寸 */}
-      <Box sx={{ mt: 1 }}>
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
-          <Typography variant="body2" color="text.secondary">
+      <Box sx={{
+        '& .MuiOutlinedInput-root': { minHeight: 40 },
+        '& .MuiOutlinedInput-input': { py: 1 },
+      }}>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 1, mb: 1 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Typography variant="body2" sx={{ fontSize: '0.9375rem', fontWeight: 600, flexShrink: 0 }}>
             {t('painting.workspace.parameters.imageSize')}
           </Typography>
+          {resolutionAction}
+          </Box>
           <Button
               size="small"
               startIcon={<AspectRatioIcon />}
               onClick={toggleLargeMode}
               color={isLargeMode ? "warning" : "primary"}
-              sx={{ fontSize: '0.75rem', py: 0 }}
+              sx={{ minHeight: 30, fontSize: '0.875rem', px: 1, py: 0.25 }}
             >
               {isLargeMode
                 ? t('painting.workspace.parameters.disableLargeImageMode')
@@ -241,6 +192,7 @@ const BasicParameters = ({
         <Grid container spacing={1.5}>
           <Grid item xs={6}>
               <TextField
+                id={`${fieldId}-width`}
                 label={t('painting.workspace.parameters.widthShort')}
                 type="number"
                 value={editing.width ? tempInputs.width : params.width}
@@ -257,6 +209,7 @@ const BasicParameters = ({
             </Grid>
             <Grid item xs={6}>
               <TextField
+                id={`${fieldId}-height`}
                 label={t('painting.workspace.parameters.heightShort')}
                 type="number"
                 value={editing.height ? tempInputs.height : params.height}
@@ -273,7 +226,7 @@ const BasicParameters = ({
             </Grid>
           </Grid>
 
-          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mt: 1.5 }}>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 1 }}>
             {sizePresets.map((preset, index) => (
               <Chip
                 key={index}
@@ -282,417 +235,18 @@ const BasicParameters = ({
                 variant={params.width === preset.width && params.height === preset.height ? "filled" : "outlined"}
                 onClick={() => handleSizePresetClick(preset.width, preset.height)}
                 color="primary"
-                sx={{ borderRadius: 1 }}
+                sx={{
+                  borderRadius: 1,
+                  flex: '1 0 auto',
+                  height: 28,
+                  '& .MuiChip-label': { px: 0.75, fontSize: '0.75rem', lineHeight: 1.25, whiteSpace: 'nowrap' },
+                }}
               />
             ))}
           </Box>
         </Box>
 
-        {/* Seed 设置与采样算法 */}
-        <Grid container spacing={1.5} sx={{ mt: 0.5 }}>
-          <Grid item xs={7}>
-            <TextField
-              label={t('painting.workspace.parameters.seed')}
-              value={params.seed}
-              onChange={(e) => handleSeedChange(e.target.value)}
-              fullWidth
-              size="small"
-              InputProps={{
-                endAdornment: (
-                  <InputAdornment position="end">
-                    <Tooltip title={t('painting.workspace.parameters.clearSeed')} arrow>
-                      <IconButton
-                        edge="end"
-                        size="small"
-                        onClick={handleClearSeed}
-                        disabled={params.seed === ''}
-                      >
-                        <ClearIcon fontSize="small" />
-                      </IconButton>
-                    </Tooltip>
-                    <Grid item xs={1} sx={{ display: 'flex', alignItems: 'center' }}>
-                      <Tooltip title={t('painting.workspace.parameters.randomSeed')} arrow>
-                        <IconButton onClick={() => handleSeedChange(null, true)}>
-                          <RefreshIcon />
-                        </IconButton>
-                      </Tooltip>
-                    </Grid>
-                  </InputAdornment>
-                ),
-              }}
-            />
-          </Grid>
-          <Grid item xs={5}>
-            <FormControl fullWidth size="small">
-              <InputLabel id="sampler-select-label">{t('painting.workspace.parameters.sampler')}</InputLabel>
-              <Select
-                labelId="sampler-select-label"
-                value={params.sampler || 'k_euler'}
-                onChange={(e) => handleParamChange('sampler', e.target.value)}
-                label={t('painting.workspace.parameters.sampler')}
-              >
-                {samplerOptions.map((option) => (
-                  <MenuItem key={option.value} value={option.value}>
-                    {option.label}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-          </Grid>
-        </Grid>
-
-        {/* 采样步数 */}
-        <LockableSlider
-          label={t('painting.workspace.parameters.samplingSteps')}
-          value={params.steps}
-          min={1}
-          max={maxSteps}
-          step={1}
-          marks={apiClient.isStudio() ? [{ value: studioGenerationLimits?.free_max_steps ?? 28, label: '28 · 免费上限' }] : false}
-          onChange={(newValue) => handleParamChange('steps', newValue)}
-          tooltip={apiClient.isStudio() ? '免费规格：不超过 28 步且像素数不超过 1024×1024；参考附加费用另计。' : t('painting.workspace.parameters.samplingStepsHelp')}
-        />
-
-        {/* 引导比例 */}
-        <LockableSlider
-          label={t('painting.workspace.parameters.cfgScale')}
-          value={params.guidanceScale}
-          min={1}
-          max={20}
-          step={0.1}
-          onChange={(newValue) => handleParamChange('guidanceScale', newValue)}
-          tooltip={t('painting.workspace.parameters.cfgScaleCreativityHelp')}
-          valueLabelFormat={(value) => value.toFixed(1)}
-        />
-
-        {/* Prompt Guidance Rescale */}
-        <LockableSlider
-          label={t('painting.workspace.parameters.promptGuidanceRescale')}
-          value={params.promptGuidanceRescale}
-          min={0}
-          max={1}
-          step={0.02}
-          onChange={(newValue) => handleParamChange('promptGuidanceRescale', newValue)}
-          tooltip={t('painting.workspace.parameters.promptGuidanceRescaleHelp')}
-          valueLabelFormat={(value) => value.toFixed(2)}
-        />
-
-        {/* 噪声调度 */}
-        <Box sx={{ mt: 1.5, display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, gap: 2 }}>
-          <FormControl variant="outlined" size="small" sx={{ flex: 1 }}>
-            <InputLabel id="noise-schedule-label">{t('painting.workspace.parameters.noiseSchedule')}</InputLabel>
-            <Select
-              labelId="noise-schedule-label"
-              value={params.noiseSchedule}
-              onChange={(e) => handleParamChange('noiseSchedule', e.target.value)}
-              label={t('painting.workspace.parameters.noiseSchedule')}
-            >
-              {noiseScheduleOptions.map((option) => (
-                <MenuItem key={option.value} value={option.value}>
-                  {t(option.labelKey)}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-        </Box>
-
-        {/* 角色参考仅对 NAI Diffusion 4.5 系列开放。 */}
-        {isNovelAIDirectorReferenceModel(params.model) && (
-          <ImageReferenceControl
-            onReferenceImageChange={onReferenceImageChange}
-            disabled={imageReferenceDisabled}
-          />
-        )}
-
-        {/* 批量生成 */}
-        <LockableSlider
-          label={t('painting.workspace.parameters.batchSize')}
-          value={params.batchSize}
-          min={1}
-          max={apiClient.isStudio() ? 64 : 16}
-          step={1}
-          onChange={(newValue) => handleParamChange('batchSize', newValue)}
-          tooltip={apiClient.isStudio() ? '最多 64 张，由 Studio 分批完成' : t('painting.workspace.parameters.batchSizeHelp')}
-          marks={[
-            { value: 1, label: '1' },
-            { value: 4, label: '4' },
-            { value: 8, label: '8' },
-          ]}
-        />
-
-        {/* 添加专业参数折叠栏 */}
-        <Box sx={{ mt: 0.5, mb: 0.5 }}>
-          <Accordion
-            sx={{
-              boxShadow: 'none',
-              background: 'transparent',
-              border: '1px dashed',
-              borderColor: 'divider',
-              '&:before': { display: 'none' },
-              borderRadius: 1,
-            }}
-          >
-            <AccordionSummary
-              expandIcon={<ExpandMoreIcon sx={{ fontSize: 18 }} />}
-              sx={{
-                minHeight: 30,
-                height: 30,
-                p: 0,
-                pl: 0.75,
-                '&.Mui-expanded': { minHeight: 30 },
-                '& .MuiAccordionSummary-content': { margin: 0 },
-                '& .MuiAccordionSummary-content.Mui-expanded': { margin: 0 },
-                '& .MuiAccordionSummary-expandIconWrapper': { mr: 0.25 },
-              }}
-            >
-              <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                <Typography color="text.secondary" sx={{ fontSize: '0.72rem', lineHeight: 1.2 }}>
-                  {t('painting.workspace.parameters.extraConfiguration')}
-                </Typography>
-                <Tooltip title={t('painting.workspace.parameters.extraConfigurationWarning')} arrow placement="right">
-                  <InfoIcon sx={{ ml: 0.35, fontSize: 12, opacity: 0.6 }} />
-                </Tooltip>
-              </Box>
-            </AccordionSummary>
-            <AccordionDetails sx={{ p: 1, pt: 0 }}>
-              <Typography color="text.secondary" sx={{ display: 'block', mb: 0.65, mt: 0.25, fontSize: '0.7rem', lineHeight: 1.25, fontStyle: 'italic' }}>
-                {t('painting.workspace.parameters.experimentalWarning')}
-              </Typography>
-
-              <Box sx={{ mb: 0.75 }}>
-                <Typography color="text.secondary" fontWeight="medium" sx={{ mb: 0.25, display: 'block', fontSize: '0.72rem', lineHeight: 1.2 }}>
-                  {t('painting.workspace.parameters.compatibilitySettings')}
-                </Typography>
-                <FormGroup sx={{ pl: 0.5 }}>
-                  <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 1, rowGap: 0 }}>
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          checked={params.legacy}
-                          onChange={(e) => handleParamChange('legacy', e.target.checked)}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                          <Typography sx={compactOptionTextSx}>{t('painting.workspace.parameters.legacyCompatibility')}</Typography>
-                          <Tooltip title={t('painting.workspace.parameters.legacyCompatibilityHelp')} arrow>
-                            <InfoIcon sx={compactInfoIconSx} />
-                          </Tooltip>
-                        </Box>
-                      }
-                      sx={compactOptionLabelSx}
-                    />
-
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          checked={params.legacy_uc}
-                          onChange={(e) => handleParamChange('legacy_uc', e.target.checked)}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                          <Typography sx={compactOptionTextSx}>{t('painting.workspace.parameters.legacyPromptConditioning')}</Typography>
-                          <Tooltip title={t('painting.workspace.parameters.legacyPromptConditioningHelp')} arrow>
-                            <InfoIcon sx={compactInfoIconSx} />
-                          </Tooltip>
-                        </Box>
-                      }
-                      sx={compactOptionLabelSx}
-                    />
-
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          checked={params.legacy_v3_extend}
-                          onChange={(e) => handleParamChange('legacy_v3_extend', e.target.checked)}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                          <Typography sx={compactOptionTextSx}>{t('painting.workspace.parameters.legacyV3Extend')}</Typography>
-                          <Tooltip title={t('painting.workspace.parameters.legacyV3ExtendHelp')} arrow>
-                            <InfoIcon sx={compactInfoIconSx} />
-                          </Tooltip>
-                        </Box>
-                      }
-                      sx={compactOptionLabelSx}
-                    />
-                  </Box>
-                </FormGroup>
-              </Box>
-
-              <Box sx={{ mb: 0.25 }}>
-                <Typography color="text.secondary" fontWeight="medium" sx={{ mb: 0.25, display: 'block', fontSize: '0.72rem', lineHeight: 1.2 }}>
-                  {t('painting.workspace.parameters.specialFeatures')}
-                </Typography>
-                <FormGroup sx={{ pl: 0.5 }}>
-                  <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 1, rowGap: 0 }}>
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          checked={smeaChecked}
-                          onChange={handleSmeaChange}
-                          disabled={isSmeaUnsupported}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                          <Typography sx={compactOptionTextSx}>SMEA</Typography>
-                          <Tooltip title={smeaTooltip} arrow>
-                            <InfoIcon sx={compactInfoIconSx} />
-                          </Tooltip>
-                        </Box>
-                      }
-                      sx={compactOptionLabelSx}
-                    />
-
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          checked={dynChecked}
-                          onChange={handleDynChange}
-                          disabled={isSmeaUnsupported || !smeaChecked}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                          <Typography sx={compactOptionTextSx}>DYN</Typography>
-                          <Tooltip title={dynTooltip} arrow>
-                            <InfoIcon sx={compactInfoIconSx} />
-                          </Tooltip>
-                        </Box>
-                      }
-                      sx={compactOptionLabelSx}
-                    />
-
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          checked={params.variety}
-                          onChange={(e) => handleParamChange('variety', e.target.checked)}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                          <Typography sx={compactOptionTextSx}>{t('painting.workspace.parameters.variety')}</Typography>
-                          <Tooltip title={t('painting.workspace.parameters.varietyHelp')} arrow>
-                            <InfoIcon sx={compactInfoIconSx} />
-                          </Tooltip>
-                        </Box>
-                      }
-                      sx={compactOptionLabelSx}
-                    />
-
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          checked={params.decrisp}
-                          onChange={(e) => handleParamChange('decrisp', e.target.checked)}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                          <Typography sx={compactOptionTextSx}>{t('painting.workspace.parameters.decrisp')}</Typography>
-                          <Tooltip title={t('painting.workspace.parameters.decrispHelp')} arrow>
-                            <InfoIcon sx={compactInfoIconSx} />
-                          </Tooltip>
-                        </Box>
-                      }
-                      sx={compactOptionLabelSx}
-                    />
-
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          checked={autoSmeaChecked}
-                          onChange={(e) => handleParamChange('autoSmea', e.target.checked)}
-                          disabled={isSmeaUnsupported}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                          <Typography sx={compactOptionTextSx}>{t('painting.workspace.parameters.autoSmea')}</Typography>
-                          <Tooltip title={isSmeaUnsupported
-                            ? t('painting.workspace.parameters.autoSmeaUnsupported')
-                            : t('painting.workspace.parameters.autoSmeaHelp')} arrow>
-                            <InfoIcon sx={compactInfoIconSx} />
-                          </Tooltip>
-                        </Box>
-                      }
-                      sx={compactOptionLabelSx}
-                    />
-
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          checked={params.prefer_brownian}
-                          onChange={(e) => handleParamChange('prefer_brownian', e.target.checked)}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                          <Typography sx={compactOptionTextSx}>{t('painting.workspace.parameters.brownianMotion')}</Typography>
-                          <Tooltip title={t('painting.workspace.parameters.brownianMotionHelp')} arrow>
-                            <InfoIcon sx={compactInfoIconSx} />
-                          </Tooltip>
-                        </Box>
-                      }
-                      sx={compactOptionLabelSx}
-                    />
-
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          checked={params.deliberate_euler_ancestral_bug}
-                          onChange={(e) => handleParamChange('deliberate_euler_ancestral_bug', e.target.checked)}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                          <Typography sx={compactOptionTextSx}>{t('painting.workspace.parameters.preserveSamplerBug')}</Typography>
-                          <Tooltip title={t('painting.workspace.parameters.preserveSamplerBugHelp')} arrow>
-                            <InfoIcon sx={compactInfoIconSx} />
-                          </Tooltip>
-                        </Box>
-                      }
-                      sx={compactOptionLabelSx}
-                    />
-                  </Box>
-                </FormGroup>
-              </Box>
-            </AccordionDetails>
-          </Accordion>
-        </Box>
-
-        {/* 添加重置参数按钮 */}
-        <Box sx={{ display: 'flex', justifyContent: 'right', width: '100%' }}>
-          <Button
-            variant="outlined"
-            color="secondary"
-            size="small"
-            startIcon={<RefreshIcon fontSize="small" />}
-            onClick={handleResetParamsConfirm}
-            sx={{
-              mt: 1,
-              fontSize: '0.75rem',
-              opacity: 0.8,
-              '&:hover': { opacity: 1 }
-            }}
-          >
-            {t('painting.workspace.parameters.resetAllDefaults')}
-          </Button>
-        </Box>
+      {parameterToolbarContainer ? createPortal(parameterBar, parameterToolbarContainer) : parameterBar}
     </Box>
   );
 };

@@ -1,15 +1,29 @@
 export const PAGE_IDS = Object.freeze({
   AI_PAINTING: 'ai-painting',
+  GALLERY: 'gallery',
+  IMAGE_PROCESSING: 'image-processing',
+  REFERENCE_GALLERY: 'reference-gallery',
+  LOCAL_GALLERY: 'local-gallery',
+  IMAGE_TAGGING: 'image-tagging',
+  LOCAL_UPSCALING: 'local-upscaling',
   SETTINGS: 'settings',
 });
 
 export const PAGE_COLOR_DEFAULTS = Object.freeze({
-  [PAGE_IDS.AI_PAINTING]: '#00796B',
-  [PAGE_IDS.SETTINGS]: '#E64A19',
+  [PAGE_IDS.AI_PAINTING]: '#58779A',
+  [PAGE_IDS.GALLERY]: '#527D80',
+  [PAGE_IDS.IMAGE_PROCESSING]: '#81688E',
+  [PAGE_IDS.REFERENCE_GALLERY]: '#53678E',
+  [PAGE_IDS.LOCAL_GALLERY]: '#527D80',
+  [PAGE_IDS.IMAGE_TAGGING]: '#81688E',
+  [PAGE_IDS.LOCAL_UPSCALING]: '#637F67',
+  [PAGE_IDS.SETTINGS]: '#66717D',
 });
 
 export const LEGACY_PAGE_COLOR_NAMES = Object.freeze({
   [PAGE_IDS.AI_PAINTING]: ['AI 绘画'],
+  [PAGE_IDS.REFERENCE_GALLERY]: ['参考图库'],
+  [PAGE_IDS.LOCAL_GALLERY]: ['本地图库'],
   [PAGE_IDS.SETTINGS]: ['设置'],
 });
 
@@ -72,7 +86,7 @@ export function migrateLegacyPageColors(storage) {
  * Returns:
  *   string: 页面颜色。
  */
-export function readPageColor(storage, pageId, fallback = '#00796B') {
+export function readPageColor(storage, pageId, fallback = '#58779A') {
   return storage?.getItem(getPageColorStorageKey(pageId))
     || PAGE_COLOR_DEFAULTS[pageId]
     || fallback;

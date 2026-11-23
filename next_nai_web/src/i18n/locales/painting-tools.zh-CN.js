@@ -116,7 +116,8 @@ const paintingToolszhCN = {
         },
         "title": "图像编辑器",
         "chooseTool": "请从上方的工具栏选择一个编辑工具",
-        "editingImageAlt": "正在编辑的图像"
+        "editingImageAlt": "正在编辑的图像",
+        "saveFailed": "保存图像失败，请稍后重试。"
       },
       "common": {
         "save": "保存",
@@ -169,7 +170,9 @@ const paintingToolszhCN = {
           "MEDIA_ASSET_URL_REQUIRED": "缺少可下载的资源地址。",
           "MEDIA_ASSET_DOWNLOAD_FAILED": "资源下载失败，请稍后重试。",
           "MEDIA_ASSET_CONTENT_REQUIRED": "缺少可下载的资源内容。",
-          "MEDIA_ASSET_OBJECT_URL_FAILED": "无法创建本地下载地址。"
+          "MEDIA_ASSET_OBJECT_URL_FAILED": "无法创建本地下载地址。",
+          "NOTE_TOKEN_LIMIT_EXCEEDED": "笔记提示词合计超过 2942 tokens，请缩短正文或角色提示词。",
+          "NOTE_TRANSFER_GROUP_CONFLICT": "目标账号存在相同 ID 的分组，请先导出备份并处理分组冲突。"
         },
         "editDialog": {
           "title": "编辑笔记",
@@ -208,7 +211,8 @@ const paintingToolszhCN = {
         "invalidImageUrlShort": "图片链接无效",
         "imagePreviewArea": "图像预览区",
         "imagePreviewEmpty": "添加图片链接后可在此预览",
-        "confirmSave": "确认保存"
+        "confirmSave": "确认保存",
+        "transferDialog": {}
       },
       "randomPrompt": {
         "errors": {
@@ -368,7 +372,7 @@ const paintingToolszhCN = {
           "configuredCategoryStart": "配置的起始类别位置：{position}",
           "processAllSelected": "处理所有选定类别",
           "noRelatedCategories": "无关联类别",
-          "title": "预览（应用仿生学阅读、权重高亮和随机标签预览）"
+          "title": "预览"
         },
         "editing": "编辑中",
         "tokensLoading": "加载 Tokens…",
@@ -383,9 +387,9 @@ const paintingToolszhCN = {
         "randomPromptInserted": "随机提示词标记已插入",
         "editPositivePrompt": "编辑正面提示词",
         "editNegativePrompt": "编辑负面提示词",
-        "weightUpTooltip": "加权：给选中内容添加 {}",
-        "weightDownTooltip": "降权：移除 {} 或添加 []",
-        "commentTooltip": "注释：使选中内容不参与处理",
+        "weightUpTooltip": "增加权重 · Alt + ↑ / Shift + 滚轮向上",
+        "weightDownTooltip": "降低权重 · Alt + ↓ / Shift + 滚轮向下",
+        "commentTooltip": "注释：将选中内容包裹为 /* */，生成时忽略。",
         "uncommentTooltip": "取消注释：移除 /* */",
         "insertRandomPrompt": "插入随机提示词",
         "randomPreviewEnabled": "已启用随机提示词预览",
@@ -393,7 +397,34 @@ const paintingToolszhCN = {
         "showPreview": "显示预览",
         "randomPreviewHelp": "注释内容（/* */）会被忽略；随机类别和集合标签会显示预览。",
         "commentHelp": "注释内容（/* */）会在生成时被忽略。",
-        "applyChanges": "应用更改"
+        "applyChanges": "应用更改",
+        "settings": "提示词设置",
+        "previewEnabled": "显示预览",
+        "suggestionsEnabled": "提示词联想",
+        "suggestionsHelp": "输入至少 2 个英文字符（含数字）或 1 个中文字符后显示联想；点击、选中和复制不会触发。",
+        "overlayPreview": "叠加预览",
+        "sideBySidePreview": "分栏预览",
+        "translationHelp": "点击提示词或移动光标查看译文，再次点击同一提示词收起。桌面端也可悬浮查看。",
+        "translationFailed": "翻译不可用，请稍后重试或关闭。",
+        "defaultWeightMode": "默认权重格式",
+        "weightModes": {
+          "numeric": "数值 · 1.2::提示词::",
+          "brackets": "括号 · {提示词} / [提示词]"
+        },
+        "weightModeHelp": "数值权重每次调整 0.1，可降至负数；1.0 不显示权重标记，已有 {} 或 [] 沿用括号。选中提示词或将光标放在词内，按 Alt + 上下键或 Shift + 滚轮调整。",
+        "translationEnabled": "启用翻译",
+        "translationUnderline": "译文显示点状下划线",
+        "translationTarget": "翻译目标语言",
+        "translationTargetHelp": "自动模式：中文译成英文，其他语言译成中文。停止输入 3 秒后翻译。",
+        "translationLanguages": {
+          "auto": "自动",
+          "zh": "中文",
+          "en": "英文",
+          "ja": "日文",
+          "ko": "韩文"
+        },
+        "translationRetry": "重试",
+        "translationDisable": "关闭翻译"
       },
       "batch": {
         "errors": {
@@ -426,9 +457,32 @@ const paintingToolszhCN = {
         "recentErrors": "最近错误（{count}）",
         "latest": "最新",
         "cancelGeneration": "取消绘制",
-        "title": "批量绘制状态"
+        "title": "批量绘制状态",
+        "analysis": {
+          "verification": {},
+          "network": {},
+          "server": {},
+          "parameter": {},
+          "other": {}
+        }
       },
       "metadata": {
+        "chooseImageAction": "如何使用这张图像？",
+        "imagePreview": "待导入图像",
+        "readingInformation": "正在读取图像信息…",
+        "importInformation": "导入选中信息",
+        "importPrompt": "正向提示词",
+        "importNegativePrompt": "负向提示词",
+        "importCharacters": "角色",
+        "importSettings": "生成设置",
+        "importSeed": "Seed",
+        "useImage": {
+          "img2img": "图生图",
+          "vibe": "Vibe Transfer",
+          "reference": "角色参考",
+          "inpaint": "局部重绘",
+          "editor": "图像处理"
+        },
         "none": "（无）",
         "unknown": "未知",
         "selectAtLeastOne": "请至少选择一个参数来应用。",
@@ -483,13 +537,24 @@ const paintingToolszhCN = {
         "noDescription": "（无描述）",
         "characterNegative": "角色避免内容",
         "noNegativeContent": "（无避免内容）",
-        "applySelected": "应用选中参数"
+        "applySelected": "应用选中参数",
+        "useImg2Img": "用作图生图",
+        "useInpaint": "打开局部重绘",
+        "importFields": {
+          "prompt": "正向提示词",
+          "negative": "负向提示词",
+          "characters": "角色提示词和位置",
+          "settings": "生成参数",
+          "seed": "Seed"
+        }
       },
       "lockableSlider": {
         "unlock": "解锁滑块",
         "lock": "锁定滑块",
         "tapToUnlock": "点击解锁"
-      }
+      },
+      "parameterEvents": {},
+      "clientErrors": {}
     }
   }
 };

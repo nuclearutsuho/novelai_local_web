@@ -30,7 +30,7 @@ def _build(values):
 
 
 @pytest.mark.parametrize("model", sorted(ALL_MODELS))
-def test_all_eight_models_derive_official_inpaint_model_and_one_sample(model):
+def test_all_nine_models_derive_official_inpaint_model_and_one_sample(model):
     official = _build({
         "model": model,
         "action": True,
@@ -38,7 +38,7 @@ def test_all_eight_models_derive_official_inpaint_model_and_one_sample(model):
         "mask": PNG_BASE64,
         "inpaint_strength": 0.75,
     })
-    assert len(ALL_MODELS) == 8
+    assert len(ALL_MODELS) == 9
     assert official["model"] == INPAINTING_MODELS[model]
     assert official["action"] == "infill"
     assert official["parameters"]["n_samples"] == 1

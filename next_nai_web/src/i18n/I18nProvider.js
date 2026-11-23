@@ -6,6 +6,10 @@ import coreZhCN from './locales/core.zh-CN';
 import coreEnUS from './locales/core.en-US';
 import paintingZhCN from './locales/painting.zh-CN';
 import paintingEnUS from './locales/painting.en-US';
+import galleryZhCN from './locales/gallery.zh-CN';
+import galleryEnUS from './locales/gallery.en-US';
+import studioZhCN from './locales/studio.zh-CN';
+import studioEnUS from './locales/studio.en-US';
 import {
   DEFAULT_LOCALE,
   LOCALE_STORAGE_KEY,
@@ -18,8 +22,8 @@ import {
 } from './utils.mjs';
 
 const dictionaries = Object.freeze({
-  'zh-CN': mergeLocaleDomains(coreZhCN, paintingZhCN),
-  'en-US': mergeLocaleDomains(coreEnUS, paintingEnUS),
+  'zh-CN': mergeLocaleDomains(coreZhCN, paintingZhCN, galleryZhCN, studioZhCN),
+  'en-US': mergeLocaleDomains(coreEnUS, paintingEnUS, galleryEnUS, studioEnUS),
 });
 
 const I18nContext = createContext(null);

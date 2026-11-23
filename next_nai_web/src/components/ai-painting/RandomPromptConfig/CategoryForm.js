@@ -46,6 +46,7 @@ import {
   FormatListBulleted as ListIcon
 } from '@mui/icons-material';
 import { v4 as uuidv4 } from 'uuid';
+import { copyTextToClipboard } from '@/utils/browserCapabilities.mjs';
 import { useI18n } from '@/i18n/I18nProvider';
 
 // 类别表单组件
@@ -170,7 +171,7 @@ const CategoryForm = ({ categories = [], onChange, onInsert, generateExample }) 
   // 保存类别
   const handleSaveCategory = () => {
     if (!categoryName.trim()) {
-      alert(t('painting.tools.randomPrompt.category.errors.nameRequired'));
+      void (window.novelaiDialog?.alert ?? window.alert)(t('painting.tools.randomPrompt.category.errors.nameRequired'));
       return;
     }
     
@@ -215,9 +216,9 @@ const CategoryForm = ({ categories = [], onChange, onInsert, generateExample }) 
   };
 
   // 删除类别
-  const handleDeleteCategory = (categoryId) => {
+  const handleDeleteCategory = async (categoryId) => {
     // 考虑使用更友好的确认对话框替代 window.confirm
-    if (window.confirm(t('painting.tools.randomPrompt.category.confirmDelete'))) {
+    if (await (window.novelaiDialog?.confirm ?? window.confirm)(t('painting.tools.randomPrompt.category.confirmDelete'))) {
       const updatedCategories = categories.filter(cat => cat.id !== categoryId);
       onChange(updatedCategories);
     }
@@ -421,14 +422,14 @@ const CategoryForm = ({ categories = [], onChange, onInsert, generateExample }) 
                           variant="outlined"
                           size="small"
                           startIcon={<CopyIcon />}
-                          onClick={() => {
+                          onClick={async () => {
                             const syntax = `<ran_id="${category.name}"/>`;
-                            navigator.clipboard.writeText(syntax);
-                            setSnackbar({
-                              open: true,
-                              messageKey: 'painting.tools.randomPrompt.messages.syntaxCopied',
-                              severity: 'success'
-                            });
+                            try {
+                              await copyTextToClipboard(syntax);
+                              setSnackbar({ open: true, messageKey: 'painting.tools.randomPrompt.messages.syntaxCopied', severity: 'success' });
+                            } catch {
+                              setSnackbar({ open: true, messageKey: 'common.copyFailed', severity: 'error' });
+                            }
                           }}
                         >
                           {t('painting.tools.randomPrompt.copySyntax')}

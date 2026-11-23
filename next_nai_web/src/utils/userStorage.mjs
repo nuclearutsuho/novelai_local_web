@@ -10,6 +10,11 @@ export function currentStorageScope() {
   return `studio:${/^[1-9][0-9]*$/.test(id || '') ? id : 'pending'}:`;
 }
 
+// IndexedDB 也按联动身份分库，独立登录仍读取原先的数据库名。
+export function scopedDatabaseName(name, scope = currentStorageScope()) {
+  return `${scope}${name}`;
+}
+
 export function createScopedStorage(storage, scope) {
   return {
     getItem: (key) => storage?.getItem(scope + key) ?? null,

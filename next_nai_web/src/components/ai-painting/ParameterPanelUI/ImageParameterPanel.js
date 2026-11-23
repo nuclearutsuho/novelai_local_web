@@ -3,7 +3,8 @@
 import React from 'react';
 import Img2ImgPanel from './ImageParameterPanelUI/Img2ImgPanel';
 import VibePanel from './ImageParameterPanelUI/VibePanel';
-import CharacterControlPanel from './ImageParameterPanelUI/CharacterControlPanel';
+import ImageReferenceControl from './ImageParameterPanelUI/BasicParametersUI/ImageReferenceControl';
+import { isNovelAIDirectorReferenceModel } from '../utils/modelUtils';
 
 const ImageParameterPanel = ({
     params,
@@ -50,22 +51,19 @@ const ImageParameterPanel = ({
     onDownloadBundle,
     onDownloadZip,
     onReferenceImageChange,
-    characterTabs,
-    handleCharacterDataChange,
-    handleOpenCharacterEditor,
-    handleAddCharacterTab,
-    handleDeleteCharacterTab,
-    handleMoveUpCharacterTab,
-    handleMoveDownCharacterTab,
+    referenceImages,
+    imageImportRequest,
+    onImageImportHandled,
+    setReferenceImages,
     renderEditSummary,
     editorKey,
     editorOpen,
     handleCloseEditor,
     directorToolParams,
     handleVibeToggleDisabled,
-    handleCharacterToggleDisabled,
     // 接收禁用状态
     vibeDisabled,
+    vibeBlockedMessageKey,
     imageReferenceDisabled,
     isV5Model = false,
 }) => {
@@ -115,25 +113,24 @@ const ImageParameterPanel = ({
           onDownloadBundle={onDownloadBundle}
           onDownloadZip={onDownloadZip}
           blocked={vibeDisabled}
+          blockedMessageKey={vibeBlockedMessageKey}
           handleVibeToggleDisabled={handleVibeToggleDisabled}
         />
       )}
 
-      <CharacterControlPanel
-        params={params}
-        handleParamChange={handleParamChange}
-        expandedPanels={expandedPanels}
-        onExpandedPanelsChange={onExpandedPanelsChange}
-        characterTabs={characterTabs}
-        handleAddCharacterTab={handleAddCharacterTab}
-        handleDeleteCharacterTab={handleDeleteCharacterTab}
-        handleMoveUpCharacterTab={handleMoveUpCharacterTab}
-        handleMoveDownCharacterTab={handleMoveDownCharacterTab}
-        handleCharacterDataChange={handleCharacterDataChange}
-        handleOpenCharacterEditor={handleOpenCharacterEditor}
-        handleCharacterToggleDisabled={handleCharacterToggleDisabled}
-        isV5Model={isV5Model}
-      />
+      {isNovelAIDirectorReferenceModel(params.model) && (
+        <ImageReferenceControl
+          onReferenceImageChange={onReferenceImageChange}
+          images={referenceImages}
+          imageImportRequest={imageImportRequest}
+          onImageImportHandled={onImageImportHandled}
+          setImages={setReferenceImages}
+          disabled={imageReferenceDisabled}
+          expanded={Boolean(expandedPanels.reference)}
+          onExpandedChange={(_, isExpanded) => onExpandedPanelsChange('reference', isExpanded)}
+        />
+      )}
+
     </>
   );
 };

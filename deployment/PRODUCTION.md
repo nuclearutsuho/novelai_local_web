@@ -1,6 +1,12 @@
 # 同机独立生产服务
 
-此方案尚未发布到生产服务器。它保留 Studio 与 Idlecloud 两个独立服务、两个 HTTPS 域名，Studio 后端继续负责用户权限、官方账号、执行队列和计费。正式发布须另行明确授权。
+Studio 与 IdleCloud 使用独立仓库、服务和 HTTPS 域名。Studio 后端继续负责用户权限、官方账号、执行队列和计费。
+
+## 已有服务的版本更新
+
+由本仓库 CI 验证固定提交；通过后在干净目录构建同一提交并制作运行包。经 Studio 的生产 SSH 包装器上传，在服务器使用既有可信校验器验证，安装到全新版本目录。停止 IdleCloud 并备份数据，再切换 `current`、启动服务并复核本机及公网健康、登录页、私有接口鉴权和页面制品。
+
+两仓库均有改动时，先按 [Studio 发布流程](https://github.com/nuclearutsuho/Novelai-studio/blob/main/docs/operations/production-deployment.md) 发布兼容的 Studio 版本，再切换 IdleCloud；分别记录版本和验证。IdleCloud 回退不降级 Studio 数据库。
 
 ## 发布前条件
 

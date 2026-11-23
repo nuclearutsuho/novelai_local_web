@@ -1,11 +1,11 @@
 // AIPaintingPage.js
 "use client";
-import StudioRecentResults from './Generation/StudioRecentResults';
-import { currentStorageScope, userStorage } from '@/utils/userStorage.mjs';
-import { restoreVibePanel } from './utils/vibePanelRecovery.mjs';
-import { applyOwnedPreview, loadOwnedImageSource } from '@/utils/imageOperationLifecycle.mjs';
+import { userStorage } from '@/utils/userStorage.mjs';
+
+import AnlasIcon from './AnlasIcon';
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import {
   Box,
   Paper,
@@ -46,22 +46,33 @@ import {
   Expand as ExpandIcon,
   ChevronLeft as ChevronLeftIcon,
   Image as ImageIcon,
+  ViewQuilt as ComicIcon,
   Warning as WarningIcon,
-  MonetizationOn as MonetizationOnIcon,
+  PhotoFilter as ImageProcessingIcon,
 } from '@mui/icons-material';
 import ItemDisplay from './ItemDisplay';
+import ImageEnhanceDialog from './ImageEnhanceDialog';
 import ItemPreview from './ItemPreview';
 import PromptPanel from './PromptPanel';
+import StudioRecentResults from './Generation/StudioRecentResults';
+import { describeStudioUsage } from './utils/studioUsage.mjs';
+import { currentStorageScope } from '@/utils/userStorage.mjs';
+import { applyOwnedPreview } from '@/utils/imageOperationLifecycle.mjs';
+import { restoreVersionWorkspace } from './utils/versionWorkspace.mjs';
+import { normalizeNoteCharacters } from './NoteBook/noteCharacters.mjs';
 import ParameterPanel from './ParameterPanel';
 import InpaintWorkspacePanel from './InpaintWorkspace/InpaintWorkspacePanel';
+import { panelBounds } from './ComicWorkspace/comicDocument.mjs';
+import { getPanelResolutionParameters } from './utils/parameterMapping';
 import { GenerationProvider, useGeneration } from './Generation/GenerationContext';
 import BatchGenerationDialog from './tools/BatchGeneration/BatchGenerationDialog';
 import ErrorSummaryDialog from './tools/BatchGeneration/ErrorSummaryDialog';
 import MetadataDialog from './tools/ImageTools/MetadataDialog';
-import { getImageSettings, autoSaveImage } from './tools/ImageTools/ImageSaveUtils';
+import { autoSaveImage, getImageSettings } from './tools/ImageTools/ImageSaveUtils';
 import { resizeImage } from './tools/ImageTools/ImageResizer';
 import apiClient from '@/utils/ApiClient';
-import { createBlobFromBase64, createObjectUrlFromBlob, revokeObjectUrl } from '@/utils/mediaAssets';
+import { copyTextToClipboard, createClientId } from '@/utils/browserCapabilities.mjs';
+import { createBlobFromBase64, createObjectUrlFromBlob, revokeObjectUrl, fetchUrlAsBlob } from '@/utils/mediaAssets';
 import { extractActiveContent } from './PromptEditor';
 import { applyImageParametersToUI } from './utils/parameterMapping';
 import { extractMetadataFromFile, extractMetadataFromImageSrc } from './utils/metadataUtils';
@@ -80,7 +91,6 @@ import {
   estimateNovelAIGenerationCost,
   isDisplayableNovelAICost,
 } from './utils/novelAICost.mjs';
-import { describeStudioUsage } from './utils/studioUsage.mjs';
 import { loadModelPromptCache, persistModelPromptCache } from './utils/promptCache';
 import { useI18n } from '@/i18n/I18nProvider';
 import {
@@ -244,11 +254,12 @@ const estimateButtonTextWidth = (text, fontSize) => {
 const getResponsiveGenerateButtonContent = ({
   availableWidth,
   buttonState,
-  isMobile
+  isMobile,
+  formatNumber
 }) => {
   const compactText = buttonState.shortText || buttonState.text;
   const hasCost = isDisplayableNovelAICost(buttonState.cost);
-  const costLabel = buttonState.costLabel || String(buttonState.cost);
+  const costLabel = formatNumber(buttonState.costTotal ?? buttonState.cost);
   const costTextWidth = hasCost
     ? estimateButtonTextWidth(costLabel, isMobile ? 10 : 10)
     : 0;
@@ -298,18 +309,48 @@ const getResponsiveGenerateButtonContent = ({
 };
 
 // 使用GenerationContext包装的AIPaintingPage内部组件
-const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
-  const { t, formatNumber } = useI18n();
+const ImageProcessingWorkspace = dynamic(() => import('./ImageProcessing/ImageProcessingWorkspace'), { ssr: false });
+
+const AIPaintingPageContent = ({ userId, accountSnapshot = null, active = true, workContext, onWorkContextChange, renderModeTools, desktopEditor }) => {
+  const { t, formatNumber, locale } = useI18n();
+  const comicText = locale === 'en-US' ? {
+    title: 'Comic maker', edit: 'Panel parameters', save: 'Save task', close: 'Back to canvas',
+    generate: 'Generate panel', select: 'Select a panel', saved: 'Panel task saved',
+    received: 'Image saved to gallery and added to panel',
+    missing: 'The panel was removed. The generated image is saved in your local gallery.',
+    saving: 'Saving panel image', video: 'Comic panels support image models only.',
+  } : {
+    title: '漫画制作', edit: '分镜生成参数', save: '暂存任务', close: '返回画布',
+    generate: '生成分镜', select: '请选择分镜', saved: '分镜任务已暂存',
+    received: '图像已保存画廊并填入分镜',
+    missing: '目标分镜已删除，生成图像已保存到本地画廊。',
+    saving: '正在保存分镜图像', video: '漫画分镜仅支持图像模型。',
+  };
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
+  const workspaceRef = useRef(null);
+  const parameterResizeRef = useRef(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const [parameterPanelWidth, setParameterPanelWidth] = useState(null);
+  const [resizingParameters, setResizingParameters] = useState(false);
+  const maxParameterPanelWidth = Math.max(320, Math.min(680, workspaceWidth - 320));
+  const visibleParameterPanelWidth = Math.min(maxParameterPanelWidth,
+    parameterPanelWidth ?? Math.min(460, Math.max(380, workspaceWidth * 0.3)));
+
+  useEffect(() => {
+    // 菜单展开或窗口变窄时为画布保留空间，不让参数面板挤出页面。
+    const observer = new ResizeObserver(([entry]) => setWorkspaceWidth(entry.contentRect.width));
+    observer.observe(workspaceRef.current);
+    return () => observer.disconnect();
+  }, []);
   const accountDefaultModel = DEFAULT_PAINTING_MODEL_ID;
   const themeColors = {
     ItemDisplayBg: theme.palette.background.paper,
     ItemPreviewBg: theme.palette.background.default,
 
     // 移动端底部栏颜色
-    mobileBottomBg: alpha(theme.palette.background.paper, 0.9),
-    mobileBottomBorder: alpha(theme.palette.divider, 0.2),
+    mobileBottomBg: theme.palette.background.paper,
+    mobileBottomBorder: theme.palette.divider,
 
     // 抽屉背景色
     drawerBg: theme.palette.background.paper,
@@ -319,7 +360,6 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
     generatedItems,
     generate,
     generatePreview,
-    registerWorkspaceRecovery,
     selectItem,
     deleteItem,
     appendGeneratedItem,
@@ -327,6 +367,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
     isGenerating,
     generationStatus,
     resetGeneration,
+    registerWorkspaceRecovery,
     // 添加批量生成相关函数
     generateBatchImages,
     cancelBatchGeneration,
@@ -335,27 +376,68 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
 
   // 状态管理
   const hasInitializedRef = useRef(false);
+  const pageActiveRef = useRef(false);
+  useEffect(() => { pageActiveRef.current = true; return () => { pageActiveRef.current = false; }; }, []);
   const getAllParametersRef = useRef(null);
+  const parameterEditorRef = useRef(null);
+  const comicWorkspaceRef = useRef(null);
+  const comicTargetRef = useRef(null);
+  const comicFlightRef = useRef(null);
+  const comicAIFlightRef = useRef(false);
+  const regularPaintingSnapshotRef = useRef(null);
+  const [comicSelectedTarget, setComicSelectedTarget] = useState(null);
+  const [comicPanelBounds, setComicPanelBounds] = useState(null);
+  const [comicGenerationBusy, setComicGenerationBusy] = useState(false);
+  const [comicAIBusy, setComicAIBusy] = useState(false);
+  const [imageProcessingVisited, setImageProcessingVisited] = useState(false);
+  const [processingGalleryRequest, setProcessingGalleryRequest] = useState(null);
+  const [parameterEditorState, setParameterEditorState] = useState(null);
+  const [parameterEditorKey, setParameterEditorKey] = useState(0);
+  const [leftPanelMode, setLeftPanelMode] = useState('generation');
+  useEffect(() => registerWorkspaceRecovery(async (item, snapshot, checkOwner) => {
+    checkOwner();
+    setLeftPanelMode('inpaint');
+    const workspace = inpaintWorkspaceRef.current;
+    if (!workspace) throw new Error('STUDIO_WORKSPACE_NOT_MOUNTED');
+    await workspace.restoreStudioWorkspace(snapshot, checkOwner);
+    if (!await workspace.applyGeneratedPatch(item, checkOwner)) throw new Error('STUDIO_WORKSPACE_RECOVERY_FAILED');
+    checkOwner();
+    revokeObjectUrl(item.objectUrlToRevoke);
+  }), [registerWorkspaceRecovery]);
+  const versionContext = workContext;
+  const setVersionContext = onWorkContextChange;
+  const [versionLoading, setVersionLoading] = useState(false);
+  const versionSelectionRef = useRef(0);
+  const changeVersionContext = useCallback((context) => {
+    versionSelectionRef.current += 1;
+    setVersionContext(context);
+  }, [setVersionContext]);
+  useEffect(() => () => {
+    // 退出登录或关闭工作区时，只阻止尚未发送的后续请求。
+    const flight = comicFlightRef.current;
+    if (!flight) return;
+    flight.cancelled = true;
+    if (flight.batchId) void apiClient.cancelImageBatch(flight.batchId, true).catch(() => {});
+  }, []);
+  const isCanvasWorkspace = leftPanelMode === 'comic' || leftPanelMode === 'imageProcessing';
+  const imageToolBusyRef = useRef(false);
+  const [imageToolBusy, setImageToolBusy] = useState(false);
+  const [enhanceSource, setEnhanceSource] = useState(null);
   const inpaintWorkspaceRef = useRef(null);
   const fileInputRef = useRef(null);
   const vibeFileInputRef = useRef(null);
-  const upscaleInFlightRef = useRef(false);
-  const pageActiveRef = useRef(false);
-  useEffect(() => { pageActiveRef.current = true; return () => { pageActiveRef.current = false; }; }, []);
   const [inpaintPreviewBatch, setInpaintPreviewBatch] = useState({ active: false, current: 0, total: 0 });
-  const inpaintPreviewRunningRef = useRef(false);
   const [characterTabsFromNote, setCharacterTabsFromNote] = useState(null);
   const [characterTabsForPromptTokens, setCharacterTabsForPromptTokens] = useState([]);
-  const [imageSettings, setImageSettings] = useState(getImageSettings());
   const [errorSummaryOpen, setErrorSummaryOpen] = useState(false);
   const [batchDialogOpen, setBatchDialogOpen] = useState(false);
   const [workspaceErrors, setWorkspaceErrors] = useState([]);
   const [errorRecordsHydrated, setErrorRecordsHydrated] = useState(false);
   const [errorRecordsOwnerKey, setErrorRecordsOwnerKey] = useState('');
   const [vibeImages, setVibeImages] = useState([]);
-  const [isUpscaling, setIsUpscaling] = useState(false);
   const [vibeCacheHydrated, setVibeCacheHydrated] = useState(false);
   const [pageMetadataDialog, setPageMetadataDialog] = useState({ open: false, metadata: null });
+  const [imageImportRequest, setImageImportRequest] = useState(null);
   const [liveAccountSnapshot, setLiveAccountSnapshot] = useState(accountSnapshot);
   const [anlasDialogOpen, setAnlasDialogOpen] = useState(false);
   const [generationParams, setGenerationParams] = useState(() => {
@@ -364,7 +446,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
       const defaults = {
         width: 1024,
         height: 1024,
-        steps: 23,
+        steps: 28,
         guidanceScale: 5,
         seed: '',
         batchSize: 1,
@@ -399,7 +481,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
       return {
         width: 1024,
         height: 1024,
-        steps: 23,
+        steps: 28,
         guidanceScale: 5,
         seed: '',
         batchSize: 1,
@@ -419,40 +501,6 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
     window.addEventListener('novelai:account-updated', handleAccountUpdate);
     return () => window.removeEventListener('novelai:account-updated', handleAccountUpdate);
   }, []);
-  useEffect(() => {
-    if (!apiClient.isStudio()) return;
-    const owner = currentStorageScope();
-    let active = true;
-    let timer;
-    let sequence = 0;
-    const refresh = () => {
-      window.clearTimeout(timer);
-      const requestSequence = ++sequence;
-      // 合并一次任务内的状态通知；返回后复核身份，旧响应不能覆盖新用户额度。
-      timer = window.setTimeout(async () => {
-        try {
-          const result = await apiClient.getAccount();
-          if (active && owner === currentStorageScope() && requestSequence === sequence) {
-            window.dispatchEvent(new CustomEvent('novelai:account-updated', { detail: result.account_snapshot }));
-          }
-        } catch {
-          if (active && owner === currentStorageScope() && requestSequence === sequence) {
-            setLiveAccountSnapshot(previous => previous ? { ...previous, stale: true } : previous);
-          }
-        }
-      }, 250);
-    };
-    window.addEventListener('studio:task-changed', refresh);
-    window.addEventListener('studio:tool-ended', refresh);
-    window.addEventListener('focus', refresh);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-      window.removeEventListener('studio:task-changed', refresh);
-      window.removeEventListener('studio:tool-ended', refresh);
-      window.removeEventListener('focus', refresh);
-    };
-  }, [userId]);
   const [promptsByModel, setPromptsByModel] = useState(() => (
     loadModelPromptCache(generationParams.model)
   ));
@@ -511,8 +559,8 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
   }, [updateActivePrompt]);
 
   useEffect(() => {
-    persistModelPromptCache(promptsByModel);
-  }, [promptsByModel]);
+    if (leftPanelMode !== 'comic') persistModelPromptCache(promptsByModel);
+  }, [promptsByModel, leftPanelMode]);
 
   // 移动端抽屉状态
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -520,18 +568,6 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
   const [externalImageData, setExternalImageData] = useState(null);
   const [imageToImageCostParameters, setImageToImageCostParameters] = useState(null);
   const [inpaintCostParameters, setInpaintCostParameters] = useState(null);
-  const [leftPanelMode, setLeftPanelMode] = useState('generation');
-  useEffect(() => registerWorkspaceRecovery(async (item, snapshot, checkOwner) => {
-    checkOwner();
-    setLeftPanelMode('inpaint');
-    const workspace = inpaintWorkspaceRef.current;
-    if (!workspace) throw new Error('STUDIO_WORKSPACE_NOT_MOUNTED');
-    await workspace.restoreStudioWorkspace(snapshot, checkOwner);
-    checkOwner();
-    if (!await workspace.applyGeneratedPatch(item, checkOwner)) throw new Error('STUDIO_WORKSPACE_RECOVERY_FAILED');
-    checkOwner();
-    revokeObjectUrl(item.objectUrlToRevoke);
-  }), [registerWorkspaceRecovery]);
   const isV5Model = isNovelAIV5Model(generationParams.model);
 
   // 添加通知状态
@@ -546,8 +582,10 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
   // 添加面板展开状态
   const [expandedPanels, setExpandedPanels] = useState({
     basic: true,
+    otherSettings: false,
     img2img: false,
     vibe: false,
+    reference: false,
     character: false
   });
 
@@ -559,7 +597,10 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         const cachedVibes = await getVibePanelState();
 
         if (!cancelled && Array.isArray(cachedVibes) && cachedVibes.length > 0) {
-          const normalizedCachedVibes = restoreVibePanel(cachedVibes, apiClient.isStudio());
+          const normalizedCachedVibes = cachedVibes.map((item) => ({
+            ...item,
+            isTemporarilyDisabled: item.isTemporarilyDisabled === true,
+          }));
           setVibeImages((prev) => (prev.length > 0 ? prev : normalizedCachedVibes));
         }
       } catch (error) {
@@ -579,7 +620,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
   }, []);
 
   useEffect(() => {
-    if (!vibeCacheHydrated) {
+    if (!vibeCacheHydrated || leftPanelMode === 'comic') {
       return;
     }
 
@@ -597,9 +638,11 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
     };
 
     persistVibePanel();
-  }, [vibeImages, vibeCacheHydrated]);
+  }, [vibeImages, vibeCacheHydrated, leftPanelMode]);
   const [setDesktopGenerateButtonContainer, desktopGenerateButtonWidth] = useObservedWidth();
   const [setMobileGenerateButtonContainer, mobileGenerateButtonWidth] = useObservedWidth();
+  const [parameterToolbarContainer, setParameterToolbarContainer] = useState(null);
+  const [drawerToolbarContainer, setDrawerToolbarContainer] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -786,8 +829,45 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
     });
   }, [liveAccountSnapshot?.subscription?.active]);
 
+  /**
+   * 按全部分镜实际生成规则累计点数，每个可编辑画框只生成一张。
+   * @param {object} page 当前漫画页，包含画框、图层和暂存参数。
+   * @returns {{count: number, total: number|null}} 分镜数量及总点数；超限时总点数为空。
+   */
+  const getComicBatchCost = (page) => {
+    const panels = page.panels.filter((panel) => page.layers.some((layer) => layer.id === panel.layerId && layer.visible && !layer.locked));
+    let total = 0;
+    for (const panel of panels) {
+      const isSelected = panel.id === comicTargetRef.current?.panelId;
+      const savedState = !isSelected && panel.task?.params.parameterState;
+      const params = { ...(savedState ? savedState.params : generationParams), batchSize: 1 };
+      // 未暂存的其它画框会按框形匹配尺寸，预估也使用同样的尺寸。
+      if (!panel.task && !isSelected) Object.assign(params, getPanelResolutionParameters(params, panelBounds(panel)));
+      const imageParameters = savedState
+        ? { image: savedState.imagePreview, strength: params.strength }
+        : imageToImageCostParameters;
+      const cost = calculateGenerationCost(params, imageParameters);
+      if (cost.total === null) return { count: panels.length, total: null };
+      total += cost.total;
+    }
+    return { count: panels.length, total };
+  };
+
   // 获取按钮状态的函数
   const getGenerateButtonState = () => {
+    if (versionLoading) return {
+      text: t('gallery.versionWorkspace.loading'), shortText: t('gallery.versionWorkspace.loading'),
+      action: () => {}, color: 'primary', icon: <BrushIcon />, disabled: true, cost: null,
+    };
+    if (comicGenerationBusy && comicFlightRef.current?.count > 1) {
+      return {
+        text: t('painting.workspace.actions.cancelBatch', {
+          current: comicFlightRef.current.index + 1, total: comicFlightRef.current.count,
+        }),
+        action: () => { comicFlightRef.current.cancelled = true; },
+        color: 'error', icon: <CancelIcon />, disabled: false, cost: null,
+      };
+    }
     const isInpaintMode = leftPanelMode === 'inpaint';
     const isV4 = isV4Model(generationParams.model);
     const hasImageReference = Boolean(
@@ -798,8 +878,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
       generationParams,
       isInpaintMode ? inpaintCostParameters : imageToImageCostParameters,
     );
-    const studioUsage = apiClient.isStudio() ? describeStudioUsage(liveAccountSnapshot?.studio, generationParams) : null;
-    const costLabel = studioUsage?.costLabel || (estimatedCost.perImage === -3
+    const costLabel = estimatedCost.perImage === -3
       ? null
       : (estimatedCost.count > 1
         ? t('painting.workspace.anlas.estimatedBatchCost', {
@@ -808,11 +887,11 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         })
         : t('painting.workspace.anlas.estimatedSingleCost', {
           cost: formatNumber(estimatedCost.perImage),
-        })));
+        }));
 
     if (
       isV4
-      && isNovelAIVibeModel(generationParams.model)
+      && isNovelAIVibeModel(generationParams.model, isInpaintMode)
       && !hasImageReference
       && vibeImages.some((vibe) => (
         vibe.isV4Vibe
@@ -846,15 +925,8 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
       };
     }
 
-    if (inpaintPreviewBatch.active) {
-      return {
-        text: t('painting.workspace.actions.inpainting'),
-        shortText: t('painting.workspace.actions.inpainting'),
-        action: () => {}, color: 'primary', icon: <ImageIcon />, disabled: true, cost: null,
-      };
-    }
-
-    if (isGenerating) {
+    // 正在进行单次生成
+    if (isGenerating || imageToolBusy || comicGenerationBusy || comicAIBusy) {
       return {
         text: isInpaintMode
           ? t('painting.workspace.actions.inpaintingProgress', {
@@ -897,11 +969,19 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         color: 'primary',
         icon: <ImageIcon />,
         disabled: false,
-        cost: studioUsage ? studioUsage.perImage : estimatedCost.perImage,
-        costTotal: studioUsage ? studioUsage.total : estimatedCost.total,
-        costCount: studioUsage ? studioUsage.count : estimatedCost.count,
+        cost: estimatedCost.perImage,
+        costTotal: estimatedCost.total,
+        costCount: estimatedCost.count,
         costLabel,
-        costHelp: studioUsage?.costHelp,
+      };
+    }
+
+    if (leftPanelMode === 'comic') {
+      return {
+        text: comicSelectedTarget ? `${comicText.generate} #${comicSelectedTarget.panelNumber}` : comicText.select,
+        action: handleGenerate, color: 'primary', disabled: !comicSelectedTarget,
+        cost: estimatedCost.perImage, costTotal: estimatedCost.total,
+        costCount: estimatedCost.count, costLabel,
       };
     }
 
@@ -916,11 +996,10 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
       color: 'primary',
       icon: null,
       disabled: false,
-      cost: studioUsage ? studioUsage.perImage : estimatedCost.perImage,
-      costTotal: studioUsage ? studioUsage.total : estimatedCost.total,
-      costCount: studioUsage ? studioUsage.count : estimatedCost.count,
+      cost: estimatedCost.perImage,
+      costTotal: estimatedCost.total,
+      costCount: estimatedCost.count,
       costLabel,
-      costHelp: studioUsage?.costHelp,
     };
   };
   // 确保生成按钮初始化正确显示参数
@@ -931,10 +1010,17 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
 
   // 处理应用笔记元数据（包括提示词和角色卡片）
   const handleApplyMetadataFromNote = (note) => {
+    let characters;
+    try {
+      characters = normalizeNoteCharacters(note.character_tabs);
+    } catch {
+      showNotification(t('painting.tools.notebook.errors.NOTE_CHARACTER_JSON_INVALID'), 'error');
+      return false;
+    }
     setPositivePrompt(note.text_content1 || '');
     setNegativePrompt(note.text_content2 || '');
     // 更新 ParameterPanel 的 characterTabs
-    setCharacterTabsFromNote(note.character_tabs || []); // 如果没有则传空数组
+    setCharacterTabsFromNote(characters);
 
     // 可以在这里展开 ParameterPanel 中的角色控制区域
     // onExpandedPanelsChange('character', true); // 假设有这个函数
@@ -942,23 +1028,22 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
 
 
     showNotification(t('painting.workspace.notifications.noteApplied'), 'success');
+    return true;
   };
 
   // 这个函数会作为 prop 传递给 PromptPanel，再由 PromptPanel 传递给 SaveNoteDialog
-  const handleSaveCurrentNote = async (title, imageUrl) => {
+  const handleSaveCurrentNote = async (title, imageUrl, characterTabsToSave, groupId) => {
     if (!title.trim()) {
       showNotification(t('painting.workspace.errors.noteTitleRequired'), 'warning');
       return false; // 指示保存失败
     }
     try {
-      const allParams = getAllParametersRef.current ? getAllParametersRef.current() : {};
       const activePositive = extractActiveContent(positivePrompt, {
       });
       const activeNegative = extractActiveContent(negativePrompt, {
       });
-      // 从 ParameterPanel 的 getAllParameters 获取 characterTabs
-      const characterTabsToSave = allParams.characterControl?.characterTabs || [];
-      await apiClient.saveTexts(title, activePositive, activeNegative, imageUrl, characterTabsToSave);
+      // 保存对话框已解析过的角色卡，确保预览内容与实际保存一致。
+      await apiClient.saveTexts(title, activePositive, activeNegative, imageUrl, characterTabsToSave, groupId);
       showNotification(t('painting.workspace.notifications.noteSaved'), 'success');
       return true; // 指示保存成功
     } catch (error) {
@@ -977,12 +1062,12 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
   const handleApplyMetadata = (metadataInfo) => {
     // 设置正面提示词
     if (metadataInfo.positivePrompt !== undefined) {
-      setPositivePrompt(metadataInfo.positivePrompt);
+      setPositivePrompt(metadataInfo.positivePrompt, metadataInfo.model);
     }
 
     // 设置负面提示词
     if (metadataInfo.negativePrompt !== undefined) {
-      setNegativePrompt(metadataInfo.negativePrompt);
+      setNegativePrompt(metadataInfo.negativePrompt, metadataInfo.model);
     }
 
     if (Array.isArray(metadataInfo.characterTabs)) {
@@ -1022,7 +1107,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         'error',
         true,
         [],
-        { error: error?.error || error, source: 'browser' },
+        { error: error?.error || error, source: 'browser', messageKey: getWorkspaceErrorMessageKey(error?.error || error) },
       );
     };
 
@@ -1034,21 +1119,12 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
       console.log('生成参数已从缓存加载:', generationParams);
     }
 
-    const handleImageSettingsUpdate = (event) => {
-      if (event.detail) {
-        setImageSettings(event.detail);
-        console.log('已更新图像设置:', event.detail);
-      }
-    };
-
     // 添加事件监听器
     window.addEventListener('error', handleGlobalError);
-    window.addEventListener('imageSettingsUpdate', handleImageSettingsUpdate);
 
     // 清理
     return () => {
       window.removeEventListener('error', handleGlobalError);
-      window.removeEventListener('imageSettingsUpdate', handleImageSettingsUpdate);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showNotification, t]);
@@ -1245,11 +1321,47 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
       return;
     }
 
-    const metadata = await extractMetadataFromFile(imageFile);
-    if (metadata) {
-      setPageMetadataDialog({ open: true, metadata });
+    // 先显示图片用途；没有元数据的普通图片也能发送到工具。
+    setPageMetadataDialog({ open: true, file: imageFile, metadata: null, reading: true });
+    try {
+      const metadata = await extractMetadataFromFile(imageFile);
+      setPageMetadataDialog(current => current.open && current.file === imageFile ? { ...current, metadata } : current);
+    } catch {
+      showNotification(t('painting.workspace.errors.applyImageMetadataFailed'), 'warning');
+    } finally {
+      setPageMetadataDialog(current => current.file === imageFile ? { ...current, reading: false } : current);
     }
-  }, []);
+  }, [showNotification, t]);
+
+  const handleUseDroppedImage = async (target) => {
+    const file = pageMetadataDialog.file;
+    setPageMetadataDialog({ open: false, metadata: null });
+    if (target === 'editor') {
+      const request = { id: crypto.randomUUID(), generatedItem: { id: crypto.randomUUID(), cachedBlob: file, type: 'image' } };
+      if (desktopEditor) desktopEditor.open(request);
+      else { setProcessingGalleryRequest(request); changeWorkspaceMode('imageProcessing'); }
+      return;
+    }
+    if (target === 'inpaint') {
+      if (!inpaintWorkspaceRef.current) {
+        showNotification(t('painting.workspace.errors.inpaintNotReady'), 'warning');
+        return;
+      }
+      const src = URL.createObjectURL(file);
+      try {
+        await inpaintWorkspaceRef.current.importImageSource({ src, name: file.name });
+        changeWorkspaceMode('inpaint');
+      } catch {
+        showNotification(t('painting.workspace.errors.imageProcessingFailed'), 'error');
+      } finally {
+        URL.revokeObjectURL(src);
+      }
+      return;
+    }
+    changeWorkspaceMode('generation');
+    setExpandedPanels(current => ({ ...current, [target]: true }));
+    setImageImportRequest({ id: crypto.randomUUID(), target, file });
+  };
 
   const handleSeedCopyAndApply = useCallback(async (seed) => {
     if (seed === undefined || seed === null || seed === '') {
@@ -1261,7 +1373,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
     setExpandedPanels(prev => ({ ...prev, basic: true }));
 
     try {
-      await navigator.clipboard.writeText(seedValue);
+      await copyTextToClipboard(seedValue);
       showNotification(t('painting.workspace.notifications.seedCopiedAndApplied'), 'success');
     } catch (error) {
       console.error('复制 Seed 失败:', error);
@@ -1322,28 +1434,369 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
     });
   }, [appendGeneratedItem]);
 
+  const continueWorkVersion = useCallback((parameters, context) => {
+    const restored = restoreVersionWorkspace(parameters, parameterEditorRef.current.defaultParams);
+    // 从漫画跳回普通创作前保留当前画框草稿，版本参数只进入普通绘画会话。
+    if (comicTargetRef.current) {
+      comicWorkspaceRef.current.saveTask(comicTargetRef.current, {
+        parameterState: parameterEditorRef.current.getSnapshot(), promptsByModel, vibeImages,
+      }, { record: false });
+      comicTargetRef.current = null;
+      setComicSelectedTarget(null);
+    }
+    setLeftPanelMode('generation');
+    setGenerationParams(restored.parameterState.params);
+    setPromptsByModel((previous) => ({
+      ...previous,
+      [restored.parameterState.params.model]: {
+        positivePrompt: restored.positivePrompt, negativePrompt: restored.negativePrompt,
+      },
+    }));
+    setVibeImages(restored.vibeImages);
+    setExternalImageData(null);
+    setCharacterTabsFromNote(null);
+    setCharacterTabsForPromptTokens(restored.parameterState.characterTabs);
+    setParameterEditorState(restored.parameterState);
+    setParameterEditorKey((key) => key + 1);
+    setExpandedPanels((previous) => ({ ...previous,
+      img2img: Boolean(restored.parameterState.imagePreview),
+      vibe: restored.vibeImages.length > 0, reference: restored.parameterState.referenceImages.length > 0,
+      character: restored.parameterState.characterTabs.length > 0,
+    }));
+    if (context !== undefined) changeVersionContext(context);
+  }, [changeVersionContext, promptsByModel, vibeImages]);
+  const continueWorkVersionRef = useRef(continueWorkVersion);
+  continueWorkVersionRef.current = continueWorkVersion;
+
+  useEffect(() => {
+    let active = true;
+    const loadVersion = async (event) => {
+      const context = event.detail;
+      userStorage.removeItem('novelai:pending-version');
+      const selection = ++versionSelectionRef.current;
+      setVersionLoading(true);
+      try {
+        // Web Storage 只交接 ID；图片、遮罩和 Vibe 从本地后端读取，不受 5 MiB 配额限制。
+        const result = context.parent_version_id
+          ? await apiClient.getWorkVersion(context.work_id, context.parent_version_id)
+          : await apiClient.getWork(context.work_id);
+        if (!active || selection !== versionSelectionRef.current) return;
+        if (result.version) {
+          continueWorkVersionRef.current(result.version.parameters, context.apply_only ? undefined : {
+            work_id: result.work.id, parent_version_id: result.version.id,
+            work_title: result.work.title, number: result.version.number,
+          });
+        } else {
+          changeVersionContext({ work_id: result.work.id, work_title: result.work.title, parent_version_id: null, number: null });
+        }
+        showNotification(t(context.apply_only ? 'gallery.versionWorkspace.applied' : 'gallery.versionWorkspace.loaded'), 'success');
+      } catch (error) {
+        if (active && selection === versionSelectionRef.current) showNotification(error.data?.error || error.message, 'error', false);
+      } finally { if (active) setVersionLoading(false); }
+    };
+    window.addEventListener('novelai:continue-version', loadVersion);
+    const pending = userStorage.getItem('novelai:pending-version');
+    if (pending) {
+      try { void loadVersion({ detail: JSON.parse(pending) }); }
+      catch { userStorage.removeItem('novelai:pending-version'); }
+    }
+    return () => { active = false; window.removeEventListener('novelai:continue-version', loadVersion); };
+  }, [changeVersionContext, showNotification, t]);
+
   // 处理应用图像参数
   const handleApplyImageParameters = useCallback((parsedParams) => {
-    console.log('应用图像参数:', parsedParams);
-    applyMetadataToCurrentParams(parsedParams, {
+    if (parsedParams.version_context) {
+      continueWorkVersion(parsedParams, parsedParams.version_context);
+      showNotification(t('gallery.versionWorkspace.loaded'), 'success');
+      return true;
+    }
+    const applied = applyMetadataToCurrentParams(parsedParams, {
       successMessage: t('painting.workspace.notifications.imageParametersLoaded'),
       warningMessage: t('painting.workspace.errors.partialParameterApply'),
     });
-  }, [applyMetadataToCurrentParams, t]);
+    // 个人图库的空角色列表也代表用户的明确选择，不能残留上一张图的角色。
+    if (Object.hasOwn(parsedParams, 'characterTabs')) setCharacterTabsFromNote(parsedParams.characterTabs);
+    return applied;
+  }, [applyMetadataToCurrentParams, continueWorkVersion, showNotification, t]);
 
-  // 图像/视频生成请求
-  const handleGenerate = async () => {
-    // 预览间隔没有活动网络请求，但仍属于同一批次，不能再启动另一条预览循环。
-    if (inpaintPreviewRunningRef.current) return;
+  useEffect(() => {
+    const applyInferencePrompt = (event) => {
+      setPositivePrompt(event.detail);
+      userStorage.removeItem('novelai:pending-inference-prompt');
+    };
+    window.addEventListener('novelai:inference-prompt', applyInferencePrompt);
+    const pendingInference = userStorage.getItem('novelai:pending-inference-prompt');
+    if (pendingInference) applyInferencePrompt({ detail: pendingInference });
+    const applyReferenceParameters = (event) => {
+      const parameters = event.detail;
+      if (!parameters) return;
+      handleApplyImageParameters(parameters);
+      userStorage.removeItem('novelai:pending-reference-parameters');
+    };
+    const applyArtistPrompt = (event) => {
+      const artistPrompt = String(event.detail || '').trim();
+      if (!artistPrompt) return;
+      setPositivePrompt((current) => current.trim() ? `${current.trim()}, ${artistPrompt}` : artistPrompt);
+      userStorage.removeItem('novelai:pending-artist-prompt');
+      showNotification(t('librarySettings.styleApplied'), 'success');
+    };
+    window.addEventListener('novelai:reference-parameters', applyReferenceParameters);
+    window.addEventListener('novelai:artist-prompt', applyArtistPrompt);
+
+    const pendingParameters = userStorage.getItem('novelai:pending-reference-parameters');
+    if (pendingParameters) {
+      try { applyReferenceParameters({ detail: JSON.parse(pendingParameters) }); } catch { userStorage.removeItem('novelai:pending-reference-parameters'); }
+    }
+    const pendingArtist = userStorage.getItem('novelai:pending-artist-prompt');
+    if (pendingArtist) applyArtistPrompt({ detail: pendingArtist });
+
+    return () => {
+      window.removeEventListener('novelai:reference-parameters', applyReferenceParameters);
+      window.removeEventListener('novelai:inference-prompt', applyInferencePrompt);
+      window.removeEventListener('novelai:artist-prompt', applyArtistPrompt);
+    };
+  }, [handleApplyImageParameters, setPositivePrompt, showNotification, t]);
+
+  useEffect(() => {
+    const onSaveFailure = () => showNotification(t('librarySettings.saveFailed'), 'warning', false);
+    const onVersionFailure = () => showNotification(t('gallery.versionWorkspace.saveFailed'), 'warning', false);
+    window.addEventListener('novelai:image-save-failed', onSaveFailure);
+    window.addEventListener('novelai:version-save-failed', onVersionFailure);
+    return () => {
+      window.removeEventListener('novelai:image-save-failed', onSaveFailure);
+      window.removeEventListener('novelai:version-save-failed', onVersionFailure);
+    };
+  }, [showNotification, t]);
+
+  // 源图和参数在打开弹窗时固定，切换历史图或修改侧栏不会悄悄改变本次增强。
+  const handleImageTool = async (tool, settings = null) => {
+    if (imageToolBusyRef.current || comicFlightRef.current || comicAIFlightRef.current || isGenerating || batchStatus.active || inpaintPreviewBatch.active) return;
+    imageToolBusyRef.current = true;
+    setImageToolBusy(true);
+    const owner = currentStorageScope();
+    const checkOwner = () => {
+      if (!pageActiveRef.current || currentStorageScope() !== owner) throw new Error('STUDIO_IDENTITY_CHANGED');
+    };
+    try {
+      let source = enhanceSource;
+      if (!settings) {
+        const sourceUrl = currentItem.isComposited
+          ? currentItem.src
+          : (currentItem.downloadSrc || currentItem.originalSrc || currentItem.src);
+        const blob = currentItem.cachedBlob || await fetchUrlAsBlob(sourceUrl);
+        const bitmap = await createImageBitmap(blob);
+        const { width, height } = bitmap;
+        bitmap.close();
+        const image = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(createWorkspaceError('INVALID_GENERATED_FILE'));
+          reader.readAsDataURL(blob);
+        });
+        source = {
+          width, height, image, src: currentItem.src,
+          version: currentItem.version,
+          params: getAllParametersRef.current
+            ? getAllParametersRef.current()
+            : { ...generationParams, positivePrompt, negativePrompt },
+        };
+        if (tool === 'enhance') {
+          setEnhanceSource(source);
+          return;
+        }
+      }
+
+      if (tool === 'upscale') {
+        checkOwner();
+        const result = await apiClient.upscaleImage({ image: source.image, model: currentItem.model || source.params.model });
+        checkOwner();
+        const image = result?.images?.[0];
+        const cachedBlob = image?.blob || createBlobFromBase64(image?.data, image?.mime_type);
+        if (!cachedBlob) throw createWorkspaceError('INVALID_GENERATED_FILE');
+        const decoded = await createImageBitmap(cachedBlob);
+        const dimensions = { width: decoded.width, height: decoded.height };
+        decoded.close();
+        checkOwner();
+        const src = createObjectUrlFromBlob(cachedBlob);
+        if (!src) throw createWorkspaceError('INVALID_GENERATED_FILE');
+        const accepted = appendGeneratedItem({
+          src, originalSrc: src, downloadSrc: src, cachedBlob, objectUrlToRevoke: src,
+          model: currentItem.model || source.params.model, prompt: currentItem.prompt,
+          ...dimensions,
+          seed: image.seed ?? currentItem.seed,
+        });
+        if (accepted && result.studio_upscale_receipt) apiClient.studioUpscales.acknowledge(result.studio_upscale_receipt);
+        if (result.account_snapshot) window.dispatchEvent(new CustomEvent('novelai:account-updated', { detail: result.account_snapshot }));
+        if (accepted) showNotification(t('painting.workspace.notifications.officialUpscaleComplete'), 'success');
+        return;
+      }
+      const model = tool === 'upscale' ? 'nai-diffusion-5-curated' : source.params.model;
+      const toolParams = {
+        image_tool: tool,
+        model,
+        source_width: source.width,
+        source_height: source.height,
+        ...(settings ? {
+          upscale_amount: settings.upscale_amount,
+          strength: settings.strength,
+          noise: settings.noise,
+          steps: settings.steps,
+        } : {}),
+      };
+      // 提交时刷新官方 Anlas 估价；最终扣费以 NovelAI 实际执行结果为准。
+      const estimate = await apiClient.estimateImageTool(toolParams);
+      if (estimate.affordable === false) throw createWorkspaceError('NOVELAI_INSUFFICIENT_ANLAS');
+      const params = {
+        ...source.params,
+        ...toolParams,
+        width: estimate.width,
+        height: estimate.height,
+        batchSize: 1,
+        imageToImage: { image: source.image, strength: settings?.strength ?? 0.5, noise: settings?.noise ?? 0 },
+        // 工具只使用当前文本和角色提示，避免侧栏参考图增加未预估的费用。
+        vibeTransfer: null,
+        smea: false,
+        dyn: false,
+        autoSmea: false,
+      };
+      // 退出作品后操作旧图片也保持普通生成；当前作品内才沿用源图的分支。
+      if (versionContext) {
+        params.version_context = source.version?.work_id === versionContext.work_id ? {
+          work_id: source.version.work_id, parent_version_id: source.version.version_id,
+        } : versionContext;
+        const versionSelection = versionSelectionRef.current;
+        params.onVersionCreated = (version) => {
+          if (versionSelection === versionSelectionRef.current) setVersionContext((current) => current?.work_id === version.work_id ? {
+            work_id: version.work_id, parent_version_id: version.version_id,
+            work_title: version.work_title, number: version.number,
+          } : current);
+        };
+      }
+      for (const key of NOVELAI_DIRECTOR_REFERENCE_PARAM_KEYS) delete params[key];
+      setEnhanceSource(null);
+      const newItem = await generate(params);
+      if (!newItem) throw createWorkspaceError('GENERATION_FAILED');
+      showNotification(t('painting.workspace.notifications.imageGenerated'), 'success');
+    } catch (error) {
+      showNotification(getWorkspaceErrorMessage(t, error, 'painting.workspace.errors.generationFailed'), 'error', true, [], {
+        error,
+        source: `image-tool-${tool}`,
+        messageKey: WORKSPACE_ERROR_KEYS[error?.code] || 'painting.workspace.errors.generationFailed',
+      });
+    } finally {
+      imageToolBusyRef.current = false;
+      setImageToolBusy(false);
+    }
+  };
+
+  const getPaintingSnapshot = () => ({
+    parameterState: parameterEditorRef.current.getSnapshot(),
+    promptsByModel,
+    vibeImages,
+  });
+
+  const applyPaintingSnapshot = (snapshot) => {
+    setGenerationParams(snapshot.parameterState.params);
+    setPromptsByModel(snapshot.promptsByModel);
+    // 离开的编辑会话不会再接收转换结果，重新打开时允许重试未完成的 Vibe。
+    setVibeImages(snapshot.vibeImages.map((vibe) => vibe.status === 'converting'
+      ? { ...vibe, status: 'unconverted' } : vibe));
+    setExternalImageData(null);
+    setCharacterTabsFromNote(null);
+    setCharacterTabsForPromptTokens(snapshot.parameterState.characterTabs || []);
+    setParameterEditorState(snapshot.parameterState);
+    // 每个画框拥有完整的编辑态，重新挂载可同时清除图生图、编辑器和未提交输入。
+    setParameterEditorKey((key) => key + 1);
+  };
+
+  const changeWorkspaceMode = (mode) => {
+    // 托管版的漫画入口仍由 Studio 提供，不挂载本机模型和图库服务。
+    if (mode === 'comic') return;
+    if (mode === leftPanelMode) return;
+    if (leftPanelMode === 'comic') {
+      if (comicTargetRef.current) {
+        comicWorkspaceRef.current.saveTask(comicTargetRef.current, getPaintingSnapshot(), { record: false });
+      }
+      comicTargetRef.current = null;
+      setComicSelectedTarget(null);
+      applyPaintingSnapshot(regularPaintingSnapshotRef.current);
+    }
+    if (mode === 'imageProcessing') setImageProcessingVisited(true);
+    setLeftPanelMode(mode);
+  };
+
+  useEffect(() => {
+    if (desktopEditor) desktopEditor.share(generatedItems, () => comicWorkspaceRef.current?.getCurrentPage());
+  }, [desktopEditor, generatedItems]);
+
+  useEffect(() => {
+    if (desktopEditor) return undefined;
+    const openGalleryImage = () => {
+      const pending = sessionStorage.getItem('novelai:pending-image-processing');
+      if (!pending) return;
+      sessionStorage.removeItem('novelai:pending-image-processing');
+      setProcessingGalleryRequest(JSON.parse(pending));
+      changeWorkspaceMode('imageProcessing');
+    };
+    openGalleryImage();
+    window.addEventListener('novelai:image-processing', openGalleryImage);
+    return () => window.removeEventListener('novelai:image-processing', openGalleryImage);
+  });
+
+  const handleComicSelectTask = (target, savedSnapshot, options = {}) => {
+    if (leftPanelMode !== 'comic') return;
+    const previous = comicTargetRef.current;
+    if (target && previous?.pageId === target.pageId && previous?.panelId === target.panelId) {
+      if (previous.panelNumber !== target.panelNumber) {
+        comicTargetRef.current = target;
+        setComicSelectedTarget(target);
+      }
+      return;
+    }
+    if (previous && options.savePrevious !== false) {
+      // 切换选框只是自动保留参数，不应成为画布中的一次撤销操作。
+      comicWorkspaceRef.current.saveTask(previous, getPaintingSnapshot(), { record: false });
+    }
+    comicTargetRef.current = target;
+    setComicSelectedTarget(target);
+    if (!target) return;
+
+    const snapshot = savedSnapshot || {
+      parameterState: { params: { ...parameterEditorRef.current.defaultParams } },
+      promptsByModel: {},
+      vibeImages: [],
+    };
+    applyPaintingSnapshot(snapshot);
+  };
+
+  const saveComicTask = () => {
+    const snapshot = getPaintingSnapshot();
+    if (comicTargetRef.current) comicWorkspaceRef.current.saveTask(comicTargetRef.current, snapshot);
+    return snapshot;
+  };
+
+  // 图像生成请求
+  const handleGenerate = async (allComicPanels = false) => {
+    if (imageToolBusyRef.current || comicFlightRef.current || comicAIFlightRef.current || isGenerating) return;
     const owner = currentStorageScope();
     const isCurrent = () => pageActiveRef.current && currentStorageScope() === owner;
-    const checkOwner = () => { if (!isCurrent()) throw Object.assign(new Error('STUDIO_IDENTITY_CHANGED'), { code: 'STUDIO_IDENTITY_CHANGED' }); };
+    const saveDownload = (item) => {
+      const settings = getImageSettings();
+      if (item && settings.autoSaveEnabled && isCurrent()) {
+        void autoSaveImage(item, settings, isCurrent).catch(error => {
+          if (isCurrent()) console.error('自动下载失败:', error);
+        });
+      }
+    };
     let requestedModel = generationParams.model;
+    const comicPage = leftPanelMode === 'comic' ? comicWorkspaceRef.current?.getCurrentPage() : null;
+    const generateEveryPanel = allComicPanels === true && Boolean(comicPage);
+    const availablePanels = generateEveryPanel ? comicPage.panels.filter((panel) => comicPage.layers.some((layer) => layer.id === panel.layerId && layer.visible && !layer.locked)) : [];
+    const firstPanel = availablePanels[0];
+    const comicTarget = leftPanelMode === 'comic' ? comicTargetRef.current || (firstPanel ? { pageId: comicPage.id, panelId: firstPanel.id, panelNumber: comicPage.panels.indexOf(firstPanel) + 1 } : null) : null;
+    if (leftPanelMode === 'comic' && !comicTarget) return;
 
     try {
-      checkOwner();
-      // 单张与连续生成共用本次下载设置，避免成功回调引用未定义变量而中断批次。
-      const imageSettings = getImageSettings();
       // 关闭移动抽屉以便用户查看结果
       if (isMobile && mobileDrawerOpen) {
         setMobileDrawerOpen(false);
@@ -1363,6 +1816,16 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         };
       }
       requestedModel = params.model || requestedModel;
+      if (!comicTarget && versionContext) {
+        params.version_context = versionContext;
+        const versionSelection = versionSelectionRef.current;
+        params.onVersionCreated = (version) => {
+          if (versionSelection === versionSelectionRef.current) setVersionContext((current) => current?.work_id === version.work_id ? {
+            work_id: version.work_id, parent_version_id: version.version_id,
+            work_title: version.work_title, number: version.number,
+          } : current);
+        };
+      }
 
       // 添加获取最新参数的回调函数
       params.getLatestParams = () => {
@@ -1379,6 +1842,10 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
       };
 
       if (leftPanelMode === 'inpaint') {
+        if (!apiClient.isStudio() && params.model === 'nai-diffusion-5-curated') {
+          throw createWorkspaceError('NOVELAI_INPAINT_MODEL_NOT_SUPPORTED');
+        }
+
         if (!inpaintWorkspaceRef.current?.hasSourceImage()) {
           throw createWorkspaceError('INPAINT_SOURCE_REQUIRED');
         }
@@ -1412,14 +1879,12 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         }
 
         let generatedPreviewCount = 0;
-        const previewBatchId = crypto.randomUUID();
+        const previewBatchId = createClientId();
 
-        inpaintPreviewRunningRef.current = true;
         setInpaintPreviewBatch({ active: true, current: 0, total: previewCount });
 
         try {
           for (let previewIndex = 0; previewIndex < previewCount; previewIndex += 1) {
-            checkOwner();
             if (previewIndex > 0) {
               const preparedPayload = inpaintWorkspaceRef.current.prepareGeneration();
               if (!preparedPayload) {
@@ -1429,38 +1894,56 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
 
             setInpaintPreviewBatch({ active: true, current: previewIndex + 1, total: previewCount });
 
+            const owner = currentStorageScope();
+            const checkOwner = () => {
+              if (!pageActiveRef.current || currentStorageScope() !== owner) throw new Error('STUDIO_IDENTITY_CHANGED');
+            };
             const previewItem = await generatePreview({
               ...previewParams,
-              studioWorkspace: apiClient.isStudio() ? inpaintWorkspaceRef.current.exportStudioWorkspace() : null,
               batch_id: previewBatchId,
               index: previewIndex,
               batch_size: previewCount,
+              studioWorkspace: apiClient.isStudio() ? inpaintWorkspaceRef.current.exportStudioWorkspace() : null,
             });
 
             if (!previewItem) {
               throw createWorkspaceError('INPAINT_PREVIEW_GENERATION_FAILED');
             }
-
-            await applyOwnedPreview({ item: previewItem, checkOwner,
-              apply: (item, guard) => inpaintWorkspaceRef.current.applyGeneratedPatch(item, guard),
-              release: item => revokeObjectUrl(item.objectUrlToRevoke),
-              acknowledge: item => {
-                if (item.studioRequestId) apiClient.studioTasks.acknowledge(item.studioRequestId);
-                if (item.studioDirectorReceipt) apiClient.studioDirectors.acknowledge(item.studioDirectorReceipt);
-              },
-            });
+            if (previewParams.version_context && !previewParams.version_context.parent_version_id && previewItem.version) {
+              previewParams.version_context = { ...previewParams.version_context, parent_version_id: previewItem.version.version_id };
+            }
+            let applied = false;
+            try {
+              await applyOwnedPreview({ item: previewItem, checkOwner,
+                install: async (item, ownerCheck) => {
+                  applied = await inpaintWorkspaceRef.current.applyGeneratedPatch(item, ownerCheck);
+                  return applied;
+                },
+                acknowledge: item => {
+                  if (item.studioRequestId) apiClient.studioTasks.acknowledge(item.studioRequestId);
+                  if (item.studioDirectorReceipt) apiClient.studioDirectors.acknowledge(item.studioDirectorReceipt);
+                },
+              });
+            } finally {
+              // 预览不会进入受 Provider 管理的画廊；工作区完成图像加载后立即释放 Blob URL。
+              revokeObjectUrl(previewItem.objectUrlToRevoke);
+            }
+            if (!applied) {
+              throw createWorkspaceError('INPAINT_PREVIEW_LOAD_FAILED');
+            }
 
             generatedPreviewCount += 1;
+            if (!apiClient.isStudio() && previewIndex < previewCount - 1) {
+              await new Promise((resolve) => window.setTimeout(resolve, 15_000));
+            }
           }
         } catch (error) {
-          if (isCurrent()) await apiClient.cancelImageBatch(previewBatchId).catch(() => {});
+          await apiClient.cancelImageBatch(previewBatchId).catch(() => {});
           throw error;
         } finally {
-          inpaintPreviewRunningRef.current = false;
-          if (isCurrent()) setInpaintPreviewBatch({ active: false, current: 0, total: 0 });
+          setInpaintPreviewBatch({ active: false, current: 0, total: 0 });
         }
 
-        checkOwner();
         showNotification(
           payload.generationMode === 'inpaint'
             ? (generatedPreviewCount > 1
@@ -1474,27 +1957,70 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         return;
       }
 
+      if (comicTarget) {
+        const currentSnapshot = saveComicTask();
+        setComicGenerationBusy(true);
+        // 在第一张请求前固定所有画框的参数和目标，切页或切换表单不会改变队列。
+        const { getLatestParams: ignoredLatestParams, ...fixedParams } = params;
+        const queue = generateEveryPanel ? availablePanels.map((panel) => {
+          const snapshot = panel.id === comicTargetRef.current?.panelId ? currentSnapshot : panel.task?.params || currentSnapshot;
+          const panelParams = getAllParametersRef.current(snapshot);
+          if (!panel.task && panel.id !== comicTargetRef.current?.panelId) Object.assign(panelParams, getPanelResolutionParameters(panelParams, panelBounds(panel)));
+          const target = { pageId: comicPage.id, panelId: panel.id, panelNumber: comicPage.panels.indexOf(panel) + 1 };
+          return { target, params: panelParams };
+        }) : Array.from({ length: Math.min(8, Math.max(1, Number.parseInt(fixedParams.batchSize, 10) || 1)) }, () => ({ target: comicTarget, params: fixedParams }));
+        const count = queue.length;
+        const batchId = count > 1 ? createClientId() : null;
+        comicFlightRef.current = { ...comicTarget, batchId, count, index: 0, cancelled: false };
+        let panelReceived = true;
+        for (let index = 0; index < count; index += 1) {
+          if (comicFlightRef.current.cancelled) break;
+          comicFlightRef.current.index = index;
+          const entry = queue[index];
+          requestedModel = entry.params.model;
+          const item = await generate({ ...entry.params, batchSize: 1,
+            ...(batchId ? { batch_id: batchId, index, batch_size: count, ...(!generateEveryPanel ? { seed: '' } : {}) } : {}),
+          });
+          if (!item) throw createWorkspaceError('GENERATION_FAILED');
+          // 本地生成接口已经把图像写入磁盘画廊，再将结果送回发起任务的画框。
+          const blob = item.cachedBlob || await fetchUrlAsBlob(item.downloadSrc || item.originalSrc || item.src);
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          const image = await new Promise((resolve, reject) => {
+            const decoded = new window.Image();
+            decoded.onload = () => resolve({ dataUrl, width: decoded.naturalWidth, height: decoded.naturalHeight });
+            decoded.onerror = reject;
+            decoded.src = dataUrl;
+          });
+          panelReceived = await comicWorkspaceRef.current.receiveGeneratedImage({ ...entry.target, image });
+          if (item.saveError) {
+            // 磁盘失败时保留已生成的图像和画框内容，停止后续付费请求并明确提示。
+            showNotification(t('librarySettings.saveFailed'), 'warning', false);
+            return;
+          }
+          // 沿用本地版连续生成间隔；取消只阻止下一张，不丢弃已返回的结果。
+          if (index < count - 1 && !comicFlightRef.current.cancelled) {
+            for (let tick = 0; tick < 30 && !comicFlightRef.current.cancelled; tick += 1) await new Promise((resolve) => window.setTimeout(resolve, 500));
+          }
+        }
+        if (comicFlightRef.current.cancelled) {
+          showNotification(t('painting.workspace.notifications.batchCancelled'), 'info');
+          return;
+        }
+        showNotification(panelReceived ? comicText.received : comicText.missing, panelReceived ? 'success' : 'warning');
+        return;
+      }
+
       // 检查是否需要批量生成
       if (params.batchSize > 1) {
         try {
           // 调用批量生成服务
           const finalBatchStatus = await generateBatchImages(params,
-            // 为批量生成添加回调，处理成功生成的图像自动保存
-            (newImage) => {
-              // 如果启用了自动保存，则保存每张生成的图像
-              if (imageSettings.autoSaveEnabled) {
-                setTimeout(() => {
-                  if (!isCurrent()) return;
-                  autoSaveImage(newImage, imageSettings, isCurrent)
-                    .then(success => {
-                      if (success && isCurrent()) {
-                        console.log(`已自动保存图像: ${newImage.id}`);
-                      }
-                    })
-                    .catch(err => console.error('自动保存图像失败:', err));
-                }, 500); // 延迟500ms以确保图像已完全加载
-              }
-            },
+            saveDownload,
             // 批量错误立即进入统一记录，使批量仍在运行时指示器也保持可见。
             (batchError) => {
               recordWorkspaceError(batchError, {
@@ -1558,7 +2084,6 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
       } else {
         // 单次生成 (图片或视频)
         const newItem = await generate(params);
-        checkOwner();
 
         if (!newItem) {
           if (generationStatus && generationStatus.status === 'failed') {
@@ -1575,23 +2100,11 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         }
 
         showNotification(t('painting.workspace.notifications.imageGenerated'), 'success');
+        saveDownload(newItem);
 
-        // 如果是图片且启用了自动保存
-        if (imageSettings.autoSaveEnabled) {
-          setTimeout(() => {
-            if (!isCurrent()) return;
-            autoSaveImage(newItem, imageSettings, isCurrent)
-              .then(success => {
-                if (success && isCurrent()) {
-                  showNotification(t('painting.workspace.notifications.imageAutoSaved'), 'info', true);
-                }
-              })
-              .catch(err => console.error('自动保存图像失败:', err));
-          }, 500);
-        }
+
       }
     } catch (error) {
-      if (!isCurrent()) return;
       console.error('图像生成过程中发生错误:', error);
 
       if (leftPanelMode === 'inpaint') {
@@ -1608,6 +2121,15 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         messageKey: WORKSPACE_ERROR_KEYS[error?.code]
           || 'painting.workspace.errors.generationFailed',
       });
+    } finally {
+      if (comicTarget) {
+        const flight = comicFlightRef.current;
+        if (flight?.batchId && (flight.cancelled || flight.index < flight.count - 1)) {
+          await apiClient.cancelImageBatch(flight.batchId).catch(() => {});
+        }
+        comicFlightRef.current = null;
+        setComicGenerationBusy(false);
+      }
     }
   };
 
@@ -1708,73 +2230,14 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
     };
 
     switch (action) {
-      case 'official-upscale': {
-        const owner = currentStorageScope();
-        const isCurrent = () => pageActiveRef.current && currentStorageScope() === owner;
-        const checkOwner = () => { if (!isCurrent()) throw Object.assign(new Error('STUDIO_IDENTITY_CHANGED'), { code: 'STUDIO_IDENTITY_CHANGED' }); };
-        if (upscaleInFlightRef.current) return false;
-        upscaleInFlightRef.current = true;
-        setIsUpscaling(true);
-        try {
-          const sourceToUpscale = currentItem.isComposited
-            ? currentItem.src
-            : (currentItem.downloadSrc || currentItem.originalSrc || currentItem.src);
-          const imageDataUrl = await loadOwnedImageSource({ source: sourceToUpscale,
-            fetchSource: fetch, encodeBlob: convertBlobToDataURL, checkOwner });
-          checkOwner();
-          const response = await apiClient.upscaleImage({
-            image: imageDataUrl,
-            model: currentItem.model || generationParams.model,
-          });
-          checkOwner();
-          const upscaledImage = response?.images?.[0];
-          if (!upscaledImage?.data && !upscaledImage?.blob) throw createWorkspaceError('INVALID_GENERATED_FILE');
-
-          const cachedBlob = upscaledImage.blob || createBlobFromBase64(
-            upscaledImage.data,
-            upscaledImage.mime_type || 'image/png',
-          );
-          const displayUrl = createObjectUrlFromBlob(cachedBlob);
-          if (!cachedBlob || !displayUrl) throw createWorkspaceError('INVALID_GENERATED_FILE');
-
-          const accepted = appendGeneratedItem({
-            type: 'image',
-            src: displayUrl,
-            originalSrc: displayUrl,
-            downloadSrc: displayUrl,
-            cachedBlob,
-            objectUrlToRevoke: displayUrl,
-            seed: upscaledImage.seed ?? currentItem.seed ?? '',
-            prompt: currentItem.prompt || '',
-            width: upscaledImage.width || currentItem.width,
-            height: upscaledImage.height || currentItem.height,
-            isComposited: false,
-            model: currentItem.model || generationParams.model,
-          });
-          if (!accepted) return false;
-          if (response.studio_upscale_receipt) apiClient.studioUpscales.acknowledge(response.studio_upscale_receipt);
-          if (response.account_snapshot) {
-            window.dispatchEvent(new CustomEvent('novelai:account-updated', {
-              detail: response.account_snapshot,
-            }));
-          }
-          notify(t('painting.workspace.notifications.officialUpscaleComplete'), 'success');
-          return true;
-        } catch (error) {
-          if (!isCurrent()) return false;
-          console.error('官方 Upscale 失败:', error);
-          notify(
-            getWorkspaceErrorMessage(t, error, 'painting.workspace.errors.officialUpscaleFailed'),
-            'error',
-            true,
-            [],
-            { error, source: 'official-upscale', messageKey: 'painting.workspace.errors.officialUpscaleFailed' },
-          );
-          return false;
-        } finally {
-          upscaleInFlightRef.current = false;
-          if (isCurrent()) setIsUpscaling(false);
+      case 'use-as-image-processing': {
+        const request = { id: createClientId(), generatedItem: currentItem };
+        if (desktopEditor) desktopEditor.open(request);
+        else {
+          setProcessingGalleryRequest(request);
+          changeWorkspaceMode('imageProcessing');
         }
+        return true;
       }
       case 'use-as-input':
         try {
@@ -1865,8 +2328,10 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
       if (isExpanded) {
         const newExpandedState = {
           basic: false,
+          otherSettings: false,
           img2img: false,
           vibe: false,
+          reference: false,
           character: false
         };
         newExpandedState[panel] = true;
@@ -1906,19 +2371,68 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
   const currentItemMetadata = currentItem?.metadataStatus === 'ready' && currentItem?.metadataSource === currentItem?.src
     ? currentItem.metadata
     : null;
-  const hasCurrentItemActionRow = Boolean(currentItem);
   const hasCurrentItemSeed = currentItemMetadata?.seed !== undefined
     && currentItemMetadata?.seed !== null
     && currentItemMetadata?.seed !== '';
 
 
-  const renderAnlasStatus = () => {
+  useEffect(() => {
+    if (!(isGenerating || imageToolBusy || comicGenerationBusy || comicAIBusy || batchStatus.active || inpaintPreviewBatch.active)) return;
+    const block = (event) => event.preventDefault();
+    window.addEventListener('desktop-before-update', block);
+    return () => window.removeEventListener('desktop-before-update', block);
+  }, [isGenerating, imageToolBusy, comicGenerationBusy, comicAIBusy, batchStatus.active, inpaintPreviewBatch.active]);
+
+  useEffect(() => {
+    if (!apiClient.isStudio()) return;
+    const owner = currentStorageScope();
+    let active = true;
+    let timer;
+    let sequence = 0;
+    const refresh = () => {
+      window.clearTimeout(timer);
+      const requestSequence = ++sequence;
+      // 合并一次任务内的状态通知；返回后复核身份，旧响应不能覆盖新用户额度。
+      timer = window.setTimeout(async () => {
+        try {
+          const result = await apiClient.getAccount();
+          if (active && owner === currentStorageScope() && requestSequence === sequence) {
+            window.dispatchEvent(new CustomEvent('novelai:account-updated', { detail: result.account_snapshot }));
+          }
+        } catch {
+          if (active && owner === currentStorageScope() && requestSequence === sequence) {
+            setLiveAccountSnapshot(previous => previous ? { ...previous, stale: true } : previous);
+          }
+        }
+      }, 250);
+    };
+    window.addEventListener('studio:task-changed', refresh);
+    window.addEventListener('studio:tool-ended', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      window.removeEventListener('studio:task-changed', refresh);
+      window.removeEventListener('studio:tool-ended', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [userId]);
+
+  const renderAnlasStatus = (compact = false) => {
     if (apiClient.isStudio()) {
       const usage = describeStudioUsage(liveAccountSnapshot?.studio, generationParams);
-      return <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}><Tooltip title={liveAccountSnapshot?.stale ? `额度刷新失败，以下为上次结果。${usage.quotaHelp}` : usage.quotaHelp} arrow><Button size="small"
-        sx={{ textTransform: 'none', color: 'text.primary', fontVariantNumeric: 'tabular-nums' }}
-        onClick={() => window.dispatchEvent(new Event('studio:open-account'))}>{usage.quotaLabel}</Button></Tooltip><StudioRecentResults onReceive={appendGeneratedItem} generatedItems={generatedItems} /></Box>;
+      return <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}>
+        <Tooltip title={usage.quotaHelp} arrow><Button size="small"
+          onClick={() => window.dispatchEvent(new Event('studio:open-account'))}>{usage.quotaLabel}</Button></Tooltip>
+        <StudioRecentResults onReceive={appendGeneratedItem} generatedItems={generatedItems} />
+      </Box>;
     }
+    const subscription = liveAccountSnapshot?.subscription;
+    const tier = subscription?.tier;
+    const tierName = [t('main.local.notSubscribed'), 'Tablet', 'Scroll', 'Opus'][tier]
+      || (tier == null ? t('painting.workspace.anlas.unavailable') : t('main.local.tierValue', { tier }));
+    const subscriptionLabel = subscription?.active === false && tier > 0
+      ? `${tierName} · ${t('main.local.notSubscribed')}` : tierName;
     const total = liveAccountSnapshot?.anlas?.total;
     const displayTotal = total === null || total === undefined
       ? t('painting.workspace.anlas.unavailable')
@@ -1928,13 +2442,13 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         <Button
           size="small"
           onClick={() => setAnlasDialogOpen(true)}
-          aria-label={`${t('painting.workspace.anlas.balance')}: ${displayTotal}`}
+          aria-label={`${t('main.local.subscription')}: ${subscriptionLabel}; ${t('painting.workspace.anlas.balance')}: ${displayTotal}`}
           sx={{
             minWidth: 0,
-            minHeight: 36,
-            px: 0.75,
+            minHeight: compact ? 44 : 36,
+            px: compact ? 0.5 : 0.75,
             py: 0.5,
-            gap: 0.65,
+            gap: compact ? 0.5 : 0.65,
             borderRadius: 1.5,
             border: `1px solid ${alpha(theme.palette.divider, 0.24)}`,
             bgcolor: alpha(theme.palette.primary.main, 0.055),
@@ -1948,48 +2462,38 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
             },
           }}
         >
-          <Box
-            component="span"
-            sx={{
-              width: 24,
-              height: 24,
-              borderRadius: '50%',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-              bgcolor: alpha(theme.palette.primary.main, 0.12),
-              color: 'primary.main',
-              lineHeight: 0,
-            }}
-          >
-            <MonetizationOnIcon sx={{ display: 'block', fontSize: 17 }} />
-          </Box>
-          <Typography
+          <Typography component="span" variant="caption" sx={{ fontWeight: 600, color: subscription?.active ? 'primary.main' : 'text.secondary' }}>
+            {subscriptionLabel}
+          </Typography>
+          {!compact && <Typography
             component="span"
             variant="caption"
             sx={{ color: 'text.secondary', fontWeight: 500, lineHeight: 1 }}
           >
             {t('painting.workspace.anlas.balance')}
-          </Typography>
+          </Typography>}
           <Typography
             component="span"
             variant="body2"
-            sx={{ fontWeight: 700, lineHeight: 1, fontVariantNumeric: 'tabular-nums' }}
+            sx={{ fontWeight: 700, fontSize: compact ? 12 : undefined, lineHeight: 1, fontVariantNumeric: 'tabular-nums' }}
           >
             {displayTotal}
           </Typography>
+          <AnlasIcon sx={{ fontSize: compact ? 16 : 18, flexShrink: 0, color: 'primary.main' }} />
         </Button>
       </Tooltip>
     );
   };
 
   const renderGenerationCost = (buttonState, compact = false) => {
+    if (apiClient.isStudio() && buttonState.cost !== null) {
+      const usage = describeStudioUsage(liveAccountSnapshot?.studio, generationParams);
+      return <Tooltip title={usage.costHelp} arrow><Typography component="span" variant="caption">{usage.costLabel}</Typography></Tooltip>;
+    }
     if (!isDisplayableNovelAICost(buttonState.cost)) return null;
-    const hasCost = Number.isFinite(buttonState.cost) && buttonState.cost > 0;
 
     return (
-      <Tooltip title={buttonState.costHelp || t('painting.workspace.anlas.estimatedCostHelp')} arrow>
+      <Tooltip title={t('painting.workspace.anlas.estimatedCostHelp')} arrow>
         <Box
           component="span"
           aria-label={buttonState.costLabel}
@@ -2003,18 +2507,12 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
             justifyContent: 'center',
             gap: compact ? 0.35 : 0.45,
             borderRadius: 1,
-            // 仅有预计消耗时强调费用，免费状态沿用原配色。
-            bgcolor: hasCost ? '#3B3020' : 'rgba(0,0,0,0.16)',
-            color: hasCost ? '#EED3A0' : 'inherit',
-            border: hasCost ? '1px solid #B78322' : '1px solid rgba(255,255,255,0.16)',
-            borderLeftColor: hasCost ? '#FFB800' : 'rgba(255,255,255,0.16)',
+            bgcolor: 'rgba(0,0,0,0.16)',
+            border: '1px solid rgba(255,255,255,0.16)',
             lineHeight: 1,
             whiteSpace: 'nowrap',
           }}
         >
-          {!apiClient.isStudio() && <MonetizationOnIcon
-            sx={{ display: 'block', flexShrink: 0, fontSize: compact ? 13 : 14, color: hasCost ? '#F5E6B3' : '#FFE082' }}
-          />}
           <Typography
             component="span"
             variant="caption"
@@ -2026,24 +2524,98 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
               fontVariantNumeric: 'tabular-nums',
             }}
           >
-            {buttonState.costLabel}
+            {formatNumber(buttonState.costTotal ?? buttonState.cost)}
           </Typography>
+          <AnlasIcon sx={{ flexShrink: 0, fontSize: compact ? 13 : 14, color: '#FFE082' }} />
         </Box>
       </Tooltip>
     );
   };
 
+  const handleEditorParamChange = useCallback((param, value) => {
+    // 参考图控件会延迟通知父层，切框后丢弃上一编辑面板尚未送达的更新。
+    if (parameterEditorRef.current?.key !== parameterEditorKey) return;
+    handleParamChange(param, value);
+  }, [handleParamChange, parameterEditorKey]);
+
+  const handleEditorVibeImagesChange = useCallback((nextImages) => {
+    // 文件读取和 Vibe 编码都可能晚于切框完成，不能再写入新画框或普通绘图。
+    if (parameterEditorRef.current?.key !== parameterEditorKey) return;
+    setVibeImages(nextImages);
+  }, [parameterEditorKey]);
+
+  const parameterEditor = (
+    <>
+      {/* 参数面板 - 传递expandedPanels和onExpandedPanelsChange */}
+      <Box sx={{ flexShrink: 0, minWidth: 0, pb: 1 }}>
+        <ParameterPanel
+          studioGenerationLimits={liveAccountSnapshot?.studio?.generation_limits}
+          parameterToolbarContainer={isMobile ? drawerToolbarContainer : parameterToolbarContainer}
+          renderPromptPanel={(characterControlSummary, characterControlContent) => (
+            <PromptPanel
+                  positivePrompt={positivePrompt}
+              negativePrompt={negativePrompt}
+              model={generationParams.model}
+              characterTabs={characterTabsForPromptTokens}
+              onPositivePromptChange={setPositivePrompt}
+              onNegativePromptChange={setNegativePrompt}
+              onSaveCurrentNote={handleSaveCurrentNote}
+              onApplyNoteContent={handleApplyMetadataFromNote}
+              onError={reportWorkspaceFailure}
+              characterControlSummary={characterControlSummary}
+              characterControlContent={characterControlContent}
+            />
+          )}
+          key={parameterEditorKey}
+          editorSessionKey={parameterEditorKey}
+          editorState={parameterEditorRef.current?.key === parameterEditorKey
+            ? parameterEditorRef.current.getSnapshot() : parameterEditorState}
+          editorStateRef={parameterEditorRef}
+          isolated={leftPanelMode === 'comic'}
+          comicPanelBounds={leftPanelMode === 'comic' ? comicPanelBounds : null}
+          params={generationParams}
+          isInpaintMode={leftPanelMode === 'inpaint'}
+          onParamChange={handleEditorParamChange}
+          getAllParametersRef={getAllParametersRef}
+          externalCharacterTabs={characterTabsFromNote} // 传递给 ParameterPanel
+          expandedPanels={expandedPanels}
+          onExpandedPanelsChange={isMobile ? handleMobileExpandPanel : handleExpandedPanelsChange}
+          fileInputRef={fileInputRef}
+          vibeFileInputRef={vibeFileInputRef}
+          vibeImages={vibeImages}
+          setVibeImages={handleEditorVibeImagesChange}
+          externalImageData={externalImageData}
+          imageImportRequest={imageImportRequest}
+          onImageImportHandled={() => setImageImportRequest(null)}
+          onImageToImageCostParametersChange={setImageToImageCostParameters}
+          onCharacterTabsChange={setCharacterTabsForPromptTokens}
+          onApplyMetadata={handleApplyMetadata}
+          positivePrompt={positivePrompt}
+          negativePrompt={negativePrompt}
+          onError={reportWorkspaceFailure}
+        />
+      </Box>
+    </>
+  );
+
+
+
   return (
     <>
+      {/* 参数编辑态持续挂载，保证直接打开图像处理后仍能切换漫画并恢复普通绘图参数。 */}
+      {leftPanelMode === 'imageProcessing' && <Box sx={{ display: 'none' }}>{parameterEditor}</Box>}
       <Box
+        ref={workspaceRef}
         sx={{
           height: '100%',
           display: 'flex',
           flexDirection: isMobile ? 'column' : 'row',
           overflowX: 'hidden',
           position: 'relative',
-          pb: isMobile ? { xs: '116px', sm: '60px' } : 0,
+          pb: isMobile && !isCanvasWorkspace ? { xs: '116px', sm: apiClient.isStudio() ? '108px' : '68px' } : 0,
           backgroundColor: theme.palette.background.default,
+          userSelect: resizingParameters ? 'none' : undefined,
+          cursor: resizingParameters ? 'col-resize' : undefined,
         }}
         onDragOverCapture={(event) => {
           if (Array.from(event.dataTransfer?.types || []).includes('Files')) {
@@ -2052,6 +2624,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         }}
         onDropCapture={handlePageDrop}
       >
+        {/* 通知提示框 */}
         {/* 通知提示框 */}
         <Snackbar
           open={notification.open}
@@ -2133,67 +2706,118 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         {/* 左侧区域 - 图像显示 */}
         <Box
           sx={{
-            flex: isMobile ? 'none' : 10,
+            flex: isMobile ? (isCanvasWorkspace ? '1 1 0' : 'none') : '1 1 0',
+            minWidth: 0,
             width: isMobile ? '100%' : 'auto',
             display: 'flex',
             flexDirection: isMobile ? 'column' : 'row',
-            minHeight: isMobile ? '80vh' : 'auto', // 移动端增加最小高度
+            minHeight: isMobile ? (isCanvasWorkspace ? 0 : '80vh') : 'auto',
             maxHeight: '100%',
-            p: 0.5,
+            p: isMobile ? 0.5 : '1px',
             overflow: 'hidden',
           }}
         >
-          <Paper
-            elevation={0}
+          {renderModeTools ? renderModeTools(leftPanelMode, changeWorkspaceMode) : (
+          <Box
             sx={{
               flex: '0 0 auto',
-              width: isMobile ? '100%' : 72,
-              height: isMobile ? 'auto' : '100%',
-              mr: isMobile ? 0 : 0.5,
-              mb: isMobile ? 0.5 : 0,
-              p: 0.5,
-              borderRadius: 2,
+              width: isMobile ? '100%' : 56,
+              mr: isMobile ? 0 : '3px',
+              mb: isMobile ? 1 : 0,
+              pt: isMobile ? 0 : 0.5,
               display: 'flex',
               flexDirection: isMobile ? 'row' : 'column',
+              alignItems: 'stretch',
               justifyContent: 'flex-start',
-              gap: 0.5,
-              backgroundColor: theme.palette.background.paper,
-              border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
+              gap: isMobile ? 0 : 0.5,
             }}
           >
             <Button
-              variant={leftPanelMode === 'generation' ? 'contained' : 'outlined'}
+              variant="text"
               color="primary"
-              onClick={() => setLeftPanelMode('generation')}
+              aria-label={t('painting.workspace.tabs.generation')}
+              aria-pressed={leftPanelMode === 'generation'}
+              onClick={() => changeWorkspaceMode('generation')}
               sx={{
-                minWidth: isMobile ? 'auto' : 0,
-                flex: isMobile ? 1 : '0 0 auto',
+                minWidth: 0,
+                flex: isMobile ? 1 : undefined,
                 flexDirection: isMobile ? 'row' : 'column',
-                gap: 0.5,
-                py: 1,
+                gap: isMobile ? 0.75 : 0.25,
+                py: 0.5,
+                px: isMobile ? 1.25 : 0.5,
+                minHeight: isMobile ? 36 : 48,
+                fontSize: isMobile ? '0.8125rem' : '0.75rem',
+                lineHeight: 1.4,
+                borderRadius: 1.5,
+                color: leftPanelMode === 'generation' ? 'primary.main' : 'text.secondary',
+                bgcolor: leftPanelMode === 'generation' ? 'action.selected' : 'transparent',
               }}
             >
-              <ImageIcon fontSize="small" />
+              <ImageIcon sx={{ fontSize: 18 }} />
               {t('painting.workspace.tabs.generation')}
             </Button>
             {(
               <Button
-                variant={leftPanelMode === 'inpaint' ? 'contained' : 'outlined'}
+                variant="text"
                 color="primary"
-                onClick={() => setLeftPanelMode('inpaint')}
+                aria-label={t('painting.workspace.tabs.inpaint')}
+                aria-pressed={leftPanelMode === 'inpaint'}
+                onClick={() => changeWorkspaceMode('inpaint')}
                 sx={{
-                  minWidth: isMobile ? 'auto' : 0,
-                  flex: isMobile ? 1 : '0 0 auto',
+                  minWidth: 0,
+                  flex: isMobile ? 1 : undefined,
                   flexDirection: isMobile ? 'row' : 'column',
-                  gap: 0.5,
-                  py: 1,
+                  gap: isMobile ? 0.75 : 0.25,
+                  py: 0.5,
+                  px: isMobile ? 1.25 : 0.5,
+                  minHeight: isMobile ? 36 : 48,
+                  fontSize: isMobile ? '0.8125rem' : '0.75rem',
+                  lineHeight: 1.4,
+                  borderRadius: 1.5,
+                  color: leftPanelMode === 'inpaint' ? 'primary.main' : 'text.secondary',
+                  bgcolor: leftPanelMode === 'inpaint' ? 'action.selected' : 'transparent',
                 }}
               >
-                <BrushIcon fontSize="small" />
+                <BrushIcon sx={{ fontSize: 18 }} />
                 {t('painting.workspace.tabs.inpaint')}
               </Button>
             )}
-          </Paper>
+            <Button
+              variant="text"
+              aria-label={comicText.title}
+              aria-pressed={leftPanelMode === 'comic'}
+              onClick={() => changeWorkspaceMode('comic')}
+              sx={{
+                minWidth: 0, flex: isMobile ? 1 : undefined,
+                flexDirection: isMobile ? 'row' : 'column', gap: isMobile ? 0.75 : 0.25,
+                px: isMobile ? 1.25 : 0.5, py: 0.5, minHeight: isMobile ? 36 : 48,
+                fontSize: isMobile ? '0.8125rem' : '0.75rem', lineHeight: 1.4, borderRadius: 1.5,
+                color: leftPanelMode === 'comic' ? 'primary.main' : 'text.secondary',
+                bgcolor: leftPanelMode === 'comic' ? 'action.selected' : 'transparent',
+              }}
+            >
+              <ComicIcon sx={{ fontSize: 18 }} />
+              {comicText.title}
+            </Button>
+            <Button
+              variant="text"
+              aria-label={t('painting.workspace.tabs.imageProcessing')}
+              aria-pressed={leftPanelMode === 'imageProcessing'}
+              onClick={() => changeWorkspaceMode('imageProcessing')}
+              sx={{
+                minWidth: 0, flex: isMobile ? 1 : undefined,
+                flexDirection: isMobile ? 'row' : 'column', gap: isMobile ? 0.5 : 0.25,
+                px: 0.5, py: 0.5, minHeight: isMobile ? 36 : 48,
+                fontSize: '0.75rem', lineHeight: 1.4, borderRadius: 1.5,
+                color: leftPanelMode === 'imageProcessing' ? 'primary.main' : 'text.secondary',
+                bgcolor: leftPanelMode === 'imageProcessing' ? 'action.selected' : 'transparent',
+              }}
+            >
+              <ImageProcessingIcon sx={{ fontSize: 18 }} />
+              {t('painting.workspace.tabs.imageProcessing')}
+            </Button>
+          </Box>
+          )}
 
           <Box
             sx={{
@@ -2205,6 +2829,17 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
               overflow: 'hidden',
             }}
           >
+            {imageProcessingVisited && (
+              <Box sx={{ display: leftPanelMode === 'imageProcessing' ? 'flex' : 'none', flex: 1, minHeight: 0, minWidth: 0 }}>
+                <ImageProcessingWorkspace
+                  active={active && leftPanelMode === 'imageProcessing'}
+                  generatedItems={generatedItems}
+                  galleryRequest={processingGalleryRequest}
+                  onGalleryRequestHandled={() => setProcessingGalleryRequest(null)}
+                  getCurrentComicPage={() => comicWorkspaceRef.current?.getCurrentPage()}
+                />
+              </Box>
+            )}
             <Box
               sx={{
                 display: leftPanelMode === 'generation' ? 'flex' : 'none',
@@ -2222,10 +2857,10 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                   justifyContent: 'center',
                   alignItems: 'center',
                   position: 'relative',
-                  mb: 0.5,
-                  p: 0.5,
+                  mb: isMobile ? 0.5 : '1px',
+                  p: isMobile ? 0.5 : '1px',
                   overflow: 'hidden',
-                  borderRadius: 2,
+                  borderRadius: isMobile ? 2 : '8px 0 0 8px',
                   backgroundColor: themeColors.ItemDisplayBg,
                   minHeight: isMobile ? '50vh' : '300px',
                   border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
@@ -2233,6 +2868,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
               >
                 <ItemDisplay
                   item={currentItem}
+                  active={active && leftPanelMode === 'generation'}
                   onActionButtonClick={handleActionButtonClick}
                   onNextItem={handleSelectNext}
                   onPreviousItem={handleSelectPrevious}
@@ -2241,7 +2877,10 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                   onApplyImageParameters={handleApplyImageParameters}
                   onError={reportWorkspaceFailure}
                   disableVibeAction={isV5Model}
-                  isUpscaling={isUpscaling}
+                  onImageTool={handleImageTool}
+                  allowEnhance={false}
+                  hosted
+                  imageToolsDisabled={imageToolBusy || batchStatus.active || inpaintPreviewBatch.active}
                 />
               </Paper>
 
@@ -2250,11 +2889,8 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                 elevation={0}
                 sx={{
                   flex: '0 0 auto',
-                  height: hasCurrentItemActionRow
-                    ? { xs: 108, sm: 126, md: 136 }
-                    : { xs: 80, sm: 100, md: 110 },
-                  p: 0.5,
-                  borderRadius: 2,
+                  p: isMobile ? 0.5 : '1px',
+                  borderRadius: isMobile ? 2 : '8px 0 0 8px',
                   backgroundColor: themeColors.ItemPreviewBg,
                   overflow: 'hidden',
                   border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
@@ -2277,8 +2913,8 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                 sx={{
                   display: leftPanelMode === 'inpaint' ? 'block' : 'none',
                   flex: 1,
-                  p: 0.5,
-                  borderRadius: 2,
+                  p: isMobile ? 0.5 : '1px',
+                  borderRadius: isMobile ? 2 : '8px 0 0 8px',
                   overflow: 'hidden',
                   backgroundColor: themeColors.ItemDisplayBg,
                   border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
@@ -2302,13 +2938,70 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         </Box>
 
         {/* 桌面端右侧区域 - 控制面板 */}
-        {!isMobile && (
+        {!isMobile && !isCanvasWorkspace && (
+          <>
+          <Tooltip title={t('painting.workspace.actions.resizeParameters')} placement="left" arrow>
+            <Box
+              role="separator"
+              tabIndex={0}
+              aria-label={t('painting.workspace.actions.resizeParameters')}
+              aria-orientation="vertical"
+              aria-controls="painting-parameters"
+              aria-valuemin={320}
+              aria-valuemax={maxParameterPanelWidth}
+              aria-valuenow={Math.round(visibleParameterPanelWidth)}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return;
+                event.preventDefault();
+                event.currentTarget.focus();
+                event.currentTarget.setPointerCapture(event.pointerId);
+                parameterResizeRef.current = { x: event.clientX, width: visibleParameterPanelWidth };
+                setResizingParameters(true);
+              }}
+              onPointerMove={(event) => {
+                if (!parameterResizeRef.current) return;
+                const { x, width } = parameterResizeRef.current;
+                setParameterPanelWidth(Math.max(320, Math.min(maxParameterPanelWidth, width + x - event.clientX)));
+              }}
+              onLostPointerCapture={() => {
+                parameterResizeRef.current = null;
+                setResizingParameters(false);
+              }}
+              onDoubleClick={() => setParameterPanelWidth(null)}
+              onKeyDown={(event) => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                event.preventDefault();
+                const width = event.key === 'Home' ? 320 : event.key === 'End' ? maxParameterPanelWidth
+                  : visibleParameterPanelWidth + (event.key === 'ArrowLeft' ? 16 : -16);
+                setParameterPanelWidth(Math.max(320, Math.min(maxParameterPanelWidth, width)));
+              }}
+              sx={{
+                flex: '0 0 6px', position: 'relative', cursor: 'col-resize', touchAction: 'none',
+                outline: 'none', zIndex: 1,
+                '&::before': {
+                  content: '""', position: 'absolute', inset: '0 -2px',
+                },
+                '&::after': {
+                  content: '""', position: 'absolute', width: 2, height: 40,
+                  top: '50%', left: 2, transform: 'translateY(-50%)', borderRadius: 1,
+                  bgcolor: resizingParameters ? 'primary.main' : 'divider',
+                },
+                '&:hover, &:focus-visible': { bgcolor: 'action.hover', '&::after': { bgcolor: 'primary.main' } },
+              }}
+            />
+          </Tooltip>
           <Box
+            id="painting-parameters"
+            style={{ width: visibleParameterPanelWidth }}
             sx={{
-              flex: 4,
-              width: 'auto',
+              flex: '0 0 auto',
               minWidth: 0,
-              p: 1,
+              px: '7px',
+              pt: 0.5,
+              bgcolor: 'background.paper',
+              border: 1,
+              borderColor: 'divider',
+              borderRadius: '0 8px 8px 0',
               display: 'flex',
               flexDirection: 'column',
               height: '100%',
@@ -2320,11 +3013,13 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
               sx={{
                 flex: 1,
                 overflowY: 'auto',
+                overflowX: 'hidden',
+                minWidth: 0,
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 2,
+                gap: 2.5,
                 height: '100%',
-                pr: 0.1,
+                pr: 0.75,
                 // 滚动条样式使用主题色
                 '&::-webkit-scrollbar': {
                   width: '4px',
@@ -2342,82 +3037,27 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                 },
               }}
             >
-              {/* 上方：正负面词条输入区 */}
-              <Paper
-                elevation={0}
-                sx={{
-                  borderRadius: 2,
-                  overflow: 'hidden',
-                  flexShrink: 0,
-                  backgroundColor: theme.palette.background.paper,
-                  border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
-                }}
-              >
-                <PromptPanel
-                  positivePrompt={positivePrompt}
-                  negativePrompt={negativePrompt}
-                  model={generationParams.model}
-                  characterTabs={characterTabsForPromptTokens}
-                  onPositivePromptChange={setPositivePrompt}
-                  onNegativePromptChange={setNegativePrompt}
-                  onSaveCurrentNote={handleSaveCurrentNote}
-                  onApplyNoteContent={handleApplyMetadataFromNote}
-                  onError={reportWorkspaceFailure}
-                />
-              </Paper>
-
-              {/* 参数面板 - 传递expandedPanels和onExpandedPanelsChange */}
-              <Paper
-                elevation={0}
-                sx={{
-                  borderRadius: 2,
-                  overflow: 'visible',
-                  mb: 2,
-                  backgroundColor: theme.palette.background.paper,
-                  border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
-                }}
-              >
-                <ParameterPanel
-                  studioGenerationLimits={liveAccountSnapshot?.studio?.generation_limits}
-                  params={generationParams}
-                  onParamChange={handleParamChange}
-                  getAllParametersRef={getAllParametersRef}
-                  externalCharacterTabs={characterTabsFromNote} // 传递给 ParameterPanel
-                  expandedPanels={expandedPanels}
-                  onExpandedPanelsChange={handleExpandedPanelsChange}
-                  fileInputRef={fileInputRef}
-                  vibeFileInputRef={vibeFileInputRef}
-                  vibeImages={vibeImages}
-                  setVibeImages={setVibeImages}
-                  externalImageData={externalImageData}
-                  onImageToImageCostParametersChange={setImageToImageCostParameters}
-                  onCharacterTabsChange={setCharacterTabsForPromptTokens}
-                  onApplyMetadata={handleApplyMetadata}
-                  positivePrompt={positivePrompt}
-                  negativePrompt={negativePrompt}
-                  onError={reportWorkspaceFailure}
-                />
-              </Paper>
+              {parameterEditor}
             </Box>
 
             {/* 桌面模式下的生成按钮和验证组件区域 */}
-            <Paper
-              elevation={0}
+            <Box
               sx={{
-                borderRadius: 2,
-                p: 1.5,
+                py: 1,
                 flexShrink: 0,
                 bgcolor: theme.palette.background.paper,
-                border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
-                minHeight: '64px',
+                borderTop: 1,
+                borderColor: 'divider',
                 mt: 'auto',
                 overflow: 'hidden',
               }}
             >
-              <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, minWidth: 0 }}>
-                {/* 点数、批量状态和错误入口在空间不足时共同留在第一行。 */}
+              <Box ref={setParameterToolbarContainer} />
+              {apiClient.isStudio() && renderAnlasStatus(true)}
+              <Box sx={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', gap: 1, minWidth: 0 }}>
+                {/* Studio 额度与找回独占一行，避免在窄参数栏压缩生成按钮。 */}
                 <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-                  {renderAnlasStatus()}
+                  {!apiClient.isStudio() && renderAnlasStatus(true)}
                   {batchStatus.active && (
                     <Tooltip title={t('painting.workspace.actions.viewBatchDetails')} placement="top">
                       <IconButton
@@ -2472,20 +3112,21 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                   </Tooltip>
                 </Box>
 
-                {/* 生成按钮至少保留 220px；不足时自动换到完整的第二行。 */}
-                <Box sx={{ flex: '1 1 220px', minWidth: 0, maxWidth: '100%', display: 'flex', alignItems: 'center', overflow: 'hidden' }}>
+                {/* 生成按钮使用剩余宽度，文字按可用空间缩短，保留预计消耗。 */}
+                <Box sx={{ flex: '1 1 0', minWidth: 0, maxWidth: '100%', display: 'flex', alignItems: 'center', overflow: 'hidden' }}>
                   <Box ref={setDesktopGenerateButtonContainer} sx={{ flex: 1, minWidth: 0, maxWidth: '100%' }}>
-                    {/* 生成按钮 - 机械按键质感 */}
+                    {/* 主操作保持稳定尺寸，窄宽度时继续沿用现有文字与点数显示规则。 */}
                     {(() => {
                       const buttonState = getGenerateButtonState();
                       const buttonContent = getResponsiveGenerateButtonContent({
                         availableWidth: desktopGenerateButtonWidth,
                         buttonState,
                         isMobile: false,
+                        formatNumber,
                       });
                       const isError = buttonState.color === 'error';
                       const mainColor = isError ? theme.palette.error.main : theme.palette.primary.main;
-                      const lightColor = isError ? theme.palette.error.light : theme.palette.primary.light;
+                      const contrastText = isError ? theme.palette.error.contrastText : theme.palette.primary.contrastText;
                       const darkColor = isError ? theme.palette.error.dark : theme.palette.primary.dark;
                       // 如果原先没有指定具体图标，对于这种动态情况增加一个后备生图图标以防极小尺寸看不见
                       const currentIcon = buttonState.icon || <ImageIcon />;
@@ -2497,9 +3138,10 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                           onClick={buttonState.action}
                           color={buttonState.color}
                           fullWidth
+                          title={buttonState.text}
                           aria-label={buttonState.text}
                           sx={{
-                            height: { xs: '44px', sm: '48px', md: '52px' },
+                            height: 44,
                             minWidth: 0,
                             width: '100%',
                             maxWidth: '100%',
@@ -2508,7 +3150,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                             border: 'none',
                             boxShadow: 'none',
                             background: mainColor,
-                            color: 'white',
+                            color: contrastText,
                             textTransform: 'none',
                             fontSize: { xs: '0.85rem', md: '0.95rem' },
                             fontWeight: 600,
@@ -2559,7 +3201,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                                   whiteSpace: 'nowrap',
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis',
-                                  fontWeight: 'bold',
+                                  fontWeight: 600,
                                   minWidth: 0,
                                 }}
                               >
@@ -2575,7 +3217,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                   </Box>
 
                   {/* 移动端参数菜单按钮 */}
-                  {isMobile && (
+                  {isMobile && leftPanelMode !== 'comic' && (
                     <IconButton
                       aria-label={t('painting.workspace.actions.openParameters')}
                       color="primary"
@@ -2595,12 +3237,13 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                   )}
                 </Box>
               </Box>
-            </Paper>
+            </Box>
           </Box>
+          </>
         )}
 
         {/* 移动端控制面板抽屉 */}
-        {isMobile && (
+        {isMobile && !isCanvasWorkspace && (
           <SwipeableDrawer
             anchor="bottom"
             open={mobileDrawerOpen}
@@ -2612,7 +3255,8 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
             }}
             sx={{
               '& .MuiDrawer-paper': {
-                height: '100vh',
+                height: '100dvh',
+                overflow: 'hidden',
                 borderTopLeftRadius: 4,
                 borderTopRightRadius: 4,
                 backgroundColor: themeColors.drawerBg,
@@ -2626,6 +3270,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
+                flexShrink: 0,
                 borderBottom: `1px solid ${theme.palette.divider}`,
                 pt: 1,
                 pl: 1.5,
@@ -2652,11 +3297,15 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
 
             {/* 抽屉内容区域 */}
             <Box
+              // 内容中的滑动和长按交给浏览器，只允许从标题栏开始拖动折叠抽屉。
+              onTouchStart={(event) => event.stopPropagation()}
               sx={{
-                p: 1,
+                p: 2,
+                flex: 1,
+                minHeight: 0,
                 overflowY: 'auto',
-                height: '100vh',
-                backgroundColor: theme.palette.background.default, // 使用主题色
+                overscrollBehaviorY: 'contain',
+                backgroundColor: theme.palette.background.paper,
                 // 滚动条样式使用主题色
                 '&::-webkit-scrollbar': {
                   width: '6px',
@@ -2674,71 +3323,16 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                 },
               }}
             >
-              {/* 提示词设置面板 */}
-              <Paper
-                elevation={0}
-                sx={{
-                  mb: 2,
-                  borderRadius: 2,
-                  overflow: 'hidden',
-                  backgroundColor: theme.palette.background.paper,
-                  border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
-                }}
-              >
-                <PromptPanel
-                  positivePrompt={positivePrompt}
-                  negativePrompt={negativePrompt}
-                  model={generationParams.model}
-                  characterTabs={characterTabsForPromptTokens}
-                  onPositivePromptChange={setPositivePrompt}
-                  onNegativePromptChange={setNegativePrompt}
-                  onSaveCurrentNote={handleSaveCurrentNote}
-                  onApplyNoteContent={handleApplyMetadataFromNote}
-                  onError={reportWorkspaceFailure}
-                />
-              </Paper>
-
-              {/* 参数控制面板 */}
-              <Paper
-                elevation={0}
-                sx={{
-                  borderRadius: 2,
-                  overflow: 'visible',
-                  mb: 2,
-                  backgroundColor: theme.palette.background.paper,
-                  border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
-                }}
-              >
-                <ParameterPanel
-                  studioGenerationLimits={liveAccountSnapshot?.studio?.generation_limits}
-                  params={generationParams}
-                  onParamChange={handleParamChange}
-                  getAllParametersRef={getAllParametersRef}
-                  expandedPanels={expandedPanels}
-                  onExpandedPanelsChange={(panel, isExpanded) => handleMobileExpandPanel(panel, isExpanded)}
-                  fileInputRef={fileInputRef}
-                  vibeFileInputRef={vibeFileInputRef}
-                  vibeImages={vibeImages}
-                  setVibeImages={setVibeImages}
-                  externalImageData={externalImageData}
-                  onImageToImageCostParametersChange={setImageToImageCostParameters}
-                  onCharacterTabsChange={setCharacterTabsForPromptTokens}
-                  onApplyMetadata={handleApplyMetadata}
-                  positivePrompt={positivePrompt}
-                  negativePrompt={negativePrompt}
-                  onError={reportWorkspaceFailure}
-                />
-              </Paper>
+              {parameterEditor}
 
               {/* 移动端抽屉与桌面、底栏复用同一个紧凑余额状态块。 */}
               <Paper
                 elevation={0}
                 sx={{
-                  p: 1,
-                  borderRadius: 2,
-                  mb: 6,
-                  bgcolor: theme.palette.background.paper,
-                  border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
+                  py: 1,
+                  mb: 2,
+                  borderTop: 1,
+                  borderColor: 'divider',
                   display: 'flex',
                   justifyContent: 'center',
                   alignItems: 'center'
@@ -2747,11 +3341,12 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                 {renderAnlasStatus()}
               </Paper>
             </Box>
+            <Box ref={setDrawerToolbarContainer} sx={{ px: 2, pt: 1, flexShrink: 0, bgcolor: 'background.paper', borderTop: 1, borderColor: 'divider' }} />
           </SwipeableDrawer>
         )}
 
         {/* 移动端下的固定生成按钮 */}
-        {isMobile && (
+        {isMobile && !isCanvasWorkspace && (
           <Box
             sx={{
               position: 'fixed',
@@ -2761,18 +3356,19 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
               py: 1.5,
               px: 2,
               backgroundColor: themeColors.mobileBottomBg,
-              backdropFilter: 'blur(10px)',
               borderTop: `1px solid ${themeColors.mobileBottomBorder}`,
               zIndex: 1200,
               display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              gap: 1,
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              alignItems: 'stretch',
             }}
           >
-            {/* 移动端底栏沿用原状态位展示 NovelAI Anlas 总额。 */}
+            {apiClient.isStudio() && renderAnlasStatus(true)}
+            <Box sx={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', gap: 1, minWidth: 0 }}>
+            {/* 验证状态小组件 - 使用统一的 renderVerificationIcon */}
             <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-              {renderAnlasStatus()}
+              {!apiClient.isStudio() && renderAnlasStatus(true)}
 
               {/* 批量生成状态指示器 - 移动端 */}
               {batchStatus.active && (
@@ -2827,22 +3423,24 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                 availableWidth: mobileGenerateButtonWidth,
                 buttonState,
                 isMobile: true,
+                formatNumber,
               });
               const currentIcon = buttonState.icon || <ImageIcon />;
               
               const isError = buttonState.color === 'error';
               const mainColor = isError ? theme.palette.error.main : theme.palette.primary.main;
-              const lightColor = isError ? theme.palette.error.light : theme.palette.primary.light;
+              const contrastText = isError ? theme.palette.error.contrastText : theme.palette.primary.contrastText;
               const darkColor = isError ? theme.palette.error.dark : theme.palette.primary.dark;
 
               return (
-                <Box sx={{ display: 'flex', flex: '1 1 220px', minWidth: 0, alignItems: 'center', maxWidth: '100%' }}>
+                <Box sx={{ display: 'flex', flex: '1 1 0', minWidth: 0, alignItems: 'center', maxWidth: '100%' }}>
                   <Button
                     ref={setMobileGenerateButtonContainer}
                     variant="contained"
                     disabled={buttonState.disabled}
                     onClick={buttonState.action}
                     color={buttonState.color}
+                    title={buttonState.text}
                     aria-label={buttonState.text}
                     sx={{
                       flexGrow: 1,
@@ -2854,7 +3452,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                       border: 'none',
                       boxShadow: 'none',
                       background: mainColor,
-                      color: 'white',
+                      color: contrastText,
                       transition: 'background 0.15s ease, opacity 0.15s ease',
                       '&:hover': {
                         boxShadow: 'none',
@@ -2898,7 +3496,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                         <Typography
                           variant="body2"
                           sx={{
-                            fontWeight: 'bold',
+                            fontWeight: 600,
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
@@ -2934,6 +3532,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
                 </Box>
               );
             })()}
+            </Box>
           </Box>
         )}
 
@@ -2999,6 +3598,18 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
           </Box>
         </Drawer>
 
+        {enhanceSource && (
+          <ImageEnhanceDialog
+            open
+            onClose={() => setEnhanceSource(null)}
+            onSubmit={(settings) => handleImageTool('enhance', settings)}
+            source={enhanceSource}
+            model={enhanceSource.params.model}
+            initialSteps={enhanceSource.params.steps}
+            disabled={imageToolBusy || isGenerating || batchStatus.active}
+          />
+        )}
+
         {/* 错误汇总对话框 */}
         <ErrorSummaryDialog
           open={errorSummaryOpen}
@@ -3036,6 +3647,15 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
         open={pageMetadataDialog.open}
         onClose={() => setPageMetadataDialog({ open: false, metadata: null })}
         metadata={pageMetadataDialog.metadata}
+        imageFile={pageMetadataDialog.file}
+        reading={pageMetadataDialog.reading}
+        imageActions={[
+          ...(generationParams.model.startsWith('nai-diffusion') ? ['img2img', 'inpaint'] : []),
+          ...(!generationParams.director_reference_images_cached?.length && isNovelAIVibeModel(generationParams.model) ? ['vibe'] : []),
+          ...(!vibeImages.some(image => !image.isTemporarilyDisabled) && isNovelAIDirectorReferenceModel(generationParams.model) ? ['reference'] : []),
+          'editor',
+        ]}
+        onUseImage={handleUseDroppedImage}
         onApply={handleApplyPageMetadata}
       />
     </>
@@ -3043,10 +3663,10 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null }) => {
 };
 
 // 包装了Context Provider的根组件
-const AIPaintingPage = ({ userId, accountSnapshot = null }) => {
+const AIPaintingPage = ({ userId, accountSnapshot = null, active = true, workContext, onWorkContextChange, renderModeTools, desktopEditor }) => {
   return (
     <GenerationProvider>
-      <AIPaintingPageContent userId={userId} accountSnapshot={accountSnapshot} />
+      <AIPaintingPageContent userId={userId} accountSnapshot={accountSnapshot} active={active} workContext={workContext} onWorkContextChange={onWorkContextChange} renderModeTools={renderModeTools} desktopEditor={desktopEditor} />
     </GenerationProvider>
   );
 };

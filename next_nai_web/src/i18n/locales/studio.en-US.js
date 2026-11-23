@@ -1,0 +1,86 @@
+// Studio 联动文案独立于上游 UI 词表。
+export default {
+  "painting": {
+    "workspace": {
+      "recentResults": {
+        "view": "View full image",
+        "availableOnly": "Available images",
+        "allTasks": "All tasks",
+        "browseHelp": "Images are temporary (about {minutes} minutes). Preview or select multiple to save. Large downloads are split into packages; remaining images stay selected.",
+        "remaining": "About {minutes} minutes left",
+        "count": "{count} loaded",
+        "selectBatch": "Select entire batch",
+        "unselectBatch": "Deselect batch",
+        "selectImage": "Select image {id}",
+        "selected": "{count} selected",
+        "selectAll": "Select all available",
+        "collecting": "Collecting available images…",
+        "clearSelection": "Clear selection",
+        "downloadSelected": "Prepare ZIP",
+        "addSelected": "Add to gallery",
+        "progress": "Processing {done} / {total}",
+        "stop": "Stop",
+        "retry": "Retry loading",
+        "partialFailed": "Could not retrieve {count} images. Try again later; expired images are under All tasks.",
+        "added": "Added {count} images to the gallery",
+        "archiveReady": "{count} images packaged. Save to continue with the remaining selection.",
+        "saveZip": "Save ZIP",
+        "discardZip": "Discard ZIP",
+        "downloadStarted": "Sent to browser downloads. You can continue with the remaining selection.",
+        "closePreview": "Back to images",
+        "previous": "Previous",
+        "next": "Next",
+        "select": "Select",
+        "unselect": "Deselect",
+        "previewFailed": "Preview unavailable",
+        "title": "Recent generations",
+        "refresh": "Refresh list",
+        "close": "Close",
+        "help": "Tasks from the last 24 hours. Images are kept temporarily for about {minutes} minutes by default. Retrieve an image to view and download it from the gallery.",
+        "loadFailed": "Could not load recent generations. Please refresh to try again.",
+        "expiredError": "This temporary image has expired or been removed.",
+        "receiveFailed": "Retrieval was interrupted. Try again; this will not generate a new image.",
+        "empty": "No generations in the last 24 hours",
+        "available": "Available",
+        "expired": "Expired",
+        "queued": "Queued",
+        "running": "Generating",
+        "saving": "Saving",
+        "failed": "Failed",
+        "canceled": "Canceled",
+        "untitled": "Untitled image",
+        "received": "In gallery",
+        "receive": "Retrieve image",
+        "more": "Load more"
+      },
+      "toolRecovery": {
+        "unavailable": "The original task succeeded, but its temporary result has expired or is damaged. Using the tool again after clearing creates a new task and may incur another charge.",
+        "title": "{tool} task #{id} has ended",
+        "vibe-encode": "Vibe encoding",
+        "upscale": "Upscale",
+        "director": "Director editing",
+        "unknown": "The official result is unknown and may already have been charged. Clearing the local record does not execute it again; using the tool again creates a new task.",
+        "ended": "Clear the local record to use the tool again manually. A new task may incur a new charge. The original server record is retained.",
+        "clear": "Clear ended record",
+        "cleared": "Local block cleared. No new task was submitted. Use the original tool again when you want to retry.",
+        "checkFailed": "Could not confirm the terminal status. The record is retained. Check your connection and retry."
+      },
+      "studioLibrary": {
+        "save": "Save to Studio library",
+        "uploading": "Uploading the current image…",
+        "processing": "Image received. Processing for your library…",
+        "ready": "Saved to your private Studio library.",
+        "quota": "Studio storage is full. Free up space and try again.",
+        "failed": "Image processing failed. Retry processing in the Studio library.",
+        "pending": "Still processing. Click save again later to check the result.",
+        "error": "Save not confirmed. Check your connection and retry; the same image will not be duplicated."
+      },
+      "errors": {
+        "studioTaskPending": "Generation is still in progress. Please wait for this operation to finish.",
+        "studioResultDownloadFailed": "The image was generated, but retrieval was interrupted. Retrieve it on this page or start a new generation. Refreshing clears ordinary image records.",
+        "studioRecordWriteFailed": "The browser could not save the recovery record. Generation was not submitted. Please check browser storage.",
+        "studioStatusUnavailable": "The task status is temporarily unavailable. Its recovery record is retained; you can generate new images."
+      }
+    }
+  }
+};

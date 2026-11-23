@@ -21,11 +21,21 @@ V4_MODELS = {
     "nai-diffusion-4-curated-preview",
 }
 
+V5_MEDIUM_MODEL = "nai-diffusion-5-full-medium"
+V5_MEDIUM_INPAINTING_MODEL = "nai-diffusion-5-full-medium-inpainting"
+V5_MEDIUM_MODELS = {V5_MEDIUM_MODEL, V5_MEDIUM_INPAINTING_MODEL}
+V5_MEDIUM_NEGATIVE_PROMPT = (
+    "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, "
+    "jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, "
+    "screentone, multiple views, logo, too many watermarks, negative space, blank page"
+)
 V5_MODELS = {
+    V5_MEDIUM_MODEL,
     "nai-diffusion-5-full",
     "nai-diffusion-5-curated",
 }
 V5_INPAINTING_MODELS = {
+    V5_MEDIUM_INPAINTING_MODEL,
     "nai-diffusion-5-full-inpainting",
     "nai-diffusion-5-curated-inpainting",
 }
@@ -56,6 +66,7 @@ V5_LEGACY_UC_PRESET_IDS = {
     4: "none",
 }
 LEGACY_NONE_UC_PRESET_BY_MODEL = {
+    V5_MEDIUM_MODEL: 4,
     "nai-diffusion-3": 3,
     "nai-diffusion-furry-3": 2,
     "nai-diffusion-4-curated-preview": 2,
@@ -113,6 +124,7 @@ REMOVED_SITE_SECURITY_FIELDS = frozenset({
 })
 
 INPAINTING_MODELS = {
+    V5_MEDIUM_MODEL: V5_MEDIUM_INPAINTING_MODEL,
     "nai-diffusion-3": "nai-diffusion-3-inpainting",
     "nai-diffusion-furry-3": "nai-diffusion-furry-3-inpainting",
     "nai-diffusion-4-curated-preview": "nai-diffusion-4-curated-inpainting",
@@ -144,7 +156,7 @@ def validate_v5_request_capabilities(model_name, values, official_format=False):
     if model_name not in V5_MODEL_FAMILY:
         raise ExposableError(
             f"Model '{model_name}' is not supported. Use nai-diffusion-5-curated, "
-            "nai-diffusion-5-full, or their inpainting variants.",
+            "nai-diffusion-5-full, nai-diffusion-5-full-medium, or their inpainting variants.",
             code="MODEL_NOT_SUPPORTED",
         )
 
@@ -194,6 +206,7 @@ def normalize_v5_request(request_data):
     for field_name, default_value in V5_TEXT_TO_IMAGE_DEFAULTS.items():
         parameters.setdefault(field_name, default_value)
 
+    is_medium = normalized_request["model"] in V5_MEDIUM_MODELS
     uc_preset_id = parameters.get("ucPresetId")
     if uc_preset_id not in V5_UC_PRESET_IDS:
         uc_preset_id = V5_LEGACY_UC_PRESET_IDS.get(
@@ -235,6 +248,14 @@ def normalize_v5_request(request_data):
         "use_coords",
         existing_v4_prompt.get("use_coords", False),
     ))
+    if is_medium:
+        # 独立模式也按 Medium 固定配方送模；Studio 会在自己的末端再次复核。
+        parameters.update(steps=14, sampler="k_euler_ancestral", cfg_rescale=0, noise_schedule="karras",
+                          negative_prompt=V5_MEDIUM_NEGATIVE_PROMPT)
+        uc_preset_id = "heavy"
+        negative_caption = {"base_caption": V5_MEDIUM_NEGATIVE_PROMPT}
+        negative_char_captions = [dict(item, char_caption="") for item in negative_char_captions]
+        character_prompts = [dict(item, uc="") for item in character_prompts]
 
     # V5 不发送 V3 旧字段；共享试用位于顶层，验证码只保留调用方真实提供的值。
     for field_name in (
@@ -446,8 +467,10 @@ def calculate_nai_cost(
     coeff_1 = 2951823174884865e-21
     coeff_2 = 5.753298233447344e-7
     pixels = width * height
+    # Medium 折扣只作用于步数项；基础像素费用不变。
+    step_factor = 1 / 1.06521739 if model_name in V5_MEDIUM_MODELS else 1
     base_cost = math.ceil(
-        (coeff_1 * pixels) + (coeff_2 * pixels * steps)
+        (coeff_1 * pixels) + (coeff_2 * pixels * steps * step_factor)
     )
     if enable_smea:
         base_cost *= 1.4 if enable_smea_dyn else 1.2
@@ -510,6 +533,9 @@ def build_novelai_payload(
     if model_name in V5_MODELS:
         for field_name, default_value in V5_TEXT_TO_IMAGE_DEFAULTS.items():
             data.setdefault(field_name, default_value)
+
+    if model_name == V5_MEDIUM_MODEL:
+        data.update(steps=14, sampler="k_euler_ancestral", promptGuidanceRescale=0, noise_schedule="karras")
 
     requested_steps = data.get("steps", V5_TEXT_TO_IMAGE_DEFAULTS["steps"] if model_name in V5_MODELS else 28)
     if studio_mode and (type(requested_steps) is not int or not 1 <= requested_steps <= 50):

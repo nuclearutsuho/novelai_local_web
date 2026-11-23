@@ -2,11 +2,11 @@
 // 批量生成控制类
 class BatchGenerationController {
   constructor(clock = {}) {
+    // 原生计时器绑定 Window，测试时绑定传入的时钟，避免第二张开始前 Illegal invocation。
     this.clock = {
-      now: typeof clock.now === 'function' ? clock.now : () => Date.now(),
-      // 浏览器原生计时器不能以 clock 对象作为接收者，包装调用保留原生调用上下文。
-      setTimeout: typeof clock.setTimeout === 'function' ? clock.setTimeout : (callback, delay) => setTimeout(callback, delay),
-      clearTimeout: typeof clock.clearTimeout === 'function' ? clock.clearTimeout : (timer) => clearTimeout(timer),
+      now: clock.now ? clock.now.bind(clock) : () => Date.now(),
+      setTimeout: clock.setTimeout ? clock.setTimeout.bind(clock) : globalThis.setTimeout.bind(globalThis),
+      clearTimeout: clock.clearTimeout ? clock.clearTimeout.bind(clock) : globalThis.clearTimeout.bind(globalThis),
     };
     // 批量生成状态
     this.status = {
@@ -29,7 +29,7 @@ class BatchGenerationController {
     
     // 批量生成配置
     this.config = {
-      bufferTime: 0,      // 部署版不添加人为生成间隔
+      bufferTime: 15,     // 每次生成间的缓冲时间（秒）
     };
     
   }

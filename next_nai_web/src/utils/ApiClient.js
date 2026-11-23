@@ -246,12 +246,13 @@ class ApiClient {
     return this.request('/images/augment', { method: 'POST', body });
   }
 
-  async getPrompt(prompt, model = null) {
+  async getPrompt(prompt, modelOrOptions = null) {
+    const { signal, model } = typeof modelOrOptions === 'string' ? { model: modelOrOptions } : (modelOrOptions || {});
     const searchParams = new URLSearchParams({
       prompt: String(prompt || '').trim(),
     });
     if (isPaintingModelAllowed(model)) searchParams.set('model', model);
-    return this.request(`${this.isStudio() ? '/studio/tags' : '/images/tags'}?${searchParams.toString()}`);
+    return this.request(`${this.isStudio() ? '/studio/tags' : '/images/tags'}?${searchParams.toString()}`, { signal });
   }
 
   async getLocalSettings() {
@@ -343,7 +344,9 @@ class ApiClient {
   async importTexts(notes, { isCurrent = () => true } = {}) {
     const check = this.noteTransferGuard(isCurrent);
     check();
-    for (const note of Array.isArray(notes) ? notes : []) {
+    const entries = Array.isArray(notes) ? notes : notes?.notes;
+    if (!Array.isArray(entries)) throw new Error('NOTE_IMPORT_INVALID');
+    for (const note of entries) {
       // 每条写入都绑定发起时的身份；已完成部分保留，不自动回滚或重试。
       check();
       await this.request('/local/notes', {
@@ -353,6 +356,16 @@ class ApiClient {
       check();
     }
     return { imported: true };
+  }
+
+  async deleteNotes(titles) {
+    const check = this.noteTransferGuard(() => true);
+    for (const title of titles) {
+      check();
+      await this.deleteText(title);
+      check();
+    }
+    return true;
   }
 }
 

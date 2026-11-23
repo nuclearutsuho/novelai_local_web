@@ -13,33 +13,22 @@ import {
   FormControl,
   Paper,
   Stack,
+  Accordion,
+  AccordionSummary,
+  AccordionDetails,
 } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 import {
   Info as InfoIcon,
   Delete as DeleteIcon,
   PhotoCamera as PhotoCameraIcon,
   Add as AddIcon,
+  ExpandMore as ExpandMoreIcon,
+  Visibility as VisibilityIcon,
+  VisibilityOff as VisibilityOffIcon,
 } from '@mui/icons-material';
 import { useI18n } from '@/i18n/I18nProvider';
-
-// 辅助函数：生成 HMAC-SHA256
-const generateHMAC = async (key, message) => {
-  if (!key || !message) return null;
-  try {
-    const enc = new TextEncoder();
-    const keyData = enc.encode(key);
-    const msgData = enc.encode(message);
-
-    const cryptoKey = await window.crypto.subtle.importKey(
-      "raw", keyData, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-    );
-    const signature = await window.crypto.subtle.sign("HMAC", cryptoKey, msgData);
-    return Array.from(new Uint8Array(signature)).map(b => b.toString(16).padStart(2, '0')).join('');
-  } catch (e) {
-    console.error("HMAC Generation Failed", e);
-    return null;
-  }
-};
+import { hmacSha256 } from '../../../utils/cryptoUtils';
 
 // 生成随机密钥
 const generateRandomKey = () => {
@@ -49,10 +38,18 @@ const generateRandomKey = () => {
   return Array.from(array).map(b => b.toString(16).padStart(2, '0')).join('');
 };
 
-const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => {
+const referenceActionSx = {
+  width: 30,
+  height: 30,
+  p: 0.5,
+  borderRadius: 0.75,
+  bgcolor: 'action.selected',
+  '&:hover': { bgcolor: 'action.focus' },
+};
+
+const ImageReferenceControl = ({ images, setImages, onReferenceImageChange, disabled = false, expanded, onExpandedChange, imageImportRequest, onImageImportHandled }) => {
   const { t } = useI18n();
   // 多图状态: { id, data: base64, displayUrl, type, strength, fidelity, disabled, cache_secret_key }
-  const [images, setImages] = useState([]);
   const [masterKey, setMasterKey] = useState('');
   const refImageInputRef = useRef(null);
 
@@ -71,7 +68,7 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
       const updatedImages = await Promise.all(images.map(async (img) => {
         if (!img.data || img.cache_secret_key) return img;
 
-        const newKey = await generateHMAC(masterKey, img.data);
+        const newKey = hmacSha256(masterKey, img.data);
         if (newKey) {
           hasUpdates = true;
           return { ...img, cache_secret_key: newKey };
@@ -86,7 +83,7 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
 
     updateKeys();
     return () => { isMounted = false; };
-  }, [masterKey, images]);
+  }, [masterKey, images, setImages]);
 
   // 使用 ref 保持回调函数的稳定引用，避免 useEffect 无限循环
   const onReferenceImageChangeRef = useRef(onReferenceImageChange);
@@ -144,7 +141,7 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
   // 添加图片处理
   const handleFileSelect = (e) => {
     if (images.length >= 12) {
-      alert(t('painting.workspace.parameters.referenceImageLimit', { max: 12 }));
+      void (window.novelaiDialog?.alert ?? window.alert)(t('painting.workspace.parameters.referenceImageLimit', { max: 12 }));
       return;
     }
 
@@ -152,7 +149,7 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
     if (!file) return;
 
     if (file.size > 6 * 1024 * 1024) {
-      alert(t('painting.workspace.parameters.referenceImageSizeLimit', { size: '6 MB' }));
+      void (window.novelaiDialog?.alert ?? window.alert)(t('painting.workspace.parameters.referenceImageSizeLimit', { size: '6 MB' }));
       return;
     }
 
@@ -211,6 +208,8 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
           ...prev,
           {
             id: Date.now() + Math.random(),
+            name: file.name,
+            originalImage: event.target.result,
             data: base64,
             displayUrl: dataUrl,
             type: "character",
@@ -227,6 +226,14 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
     if (e.target) e.target.value = null;
   };
 
+  const handledImageImport = useRef(null);
+  useEffect(() => {
+    if (!imageImportRequest || imageImportRequest.target !== 'reference' || handledImageImport.current === imageImportRequest.id) return;
+    handledImageImport.current = imageImportRequest.id;
+    handleFileSelect({ target: { files: [imageImportRequest.file] } });
+    onImageImportHandled();
+  });
+
   // 更新单个图片属性
   const updateImage = (id, field, value) => {
     setImages(prev => prev.map(img =>
@@ -240,64 +247,111 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
   };
 
   return (
-    <Tooltip title={disabled ? t('painting.workspace.parameters.removeVibesFirst') : ''} arrow>
-      <Box sx={{ mt: 1, p: 1, border: '1px dashed', borderColor: 'divider', borderRadius: 2, opacity: disabled ? 0.5 : 1, pointerEvents: disabled ? 'none' : 'auto', transition: 'opacity 0.2s' }}>
-        <Typography variant="body2" color="text.secondary" gutterBottom>
-          {t('painting.workspace.parameters.characterReferences', { count: images.length, max: 12 })}
-          <Tooltip title={t('painting.workspace.parameters.characterReferencesHelp')} arrow placement="top">
-            <InfoIcon sx={{ ml: 0.5, fontSize: 16, verticalAlign: 'middle', opacity: 0.7 }} />
+    <Accordion
+      expanded={expanded}
+      onChange={onExpandedChange}
+      disableGutters
+      sx={{
+        m: 0,
+        border: 0,
+        borderTop: '1px solid',
+        borderColor: 'divider',
+        borderRadius: 0,
+        bgcolor: 'transparent',
+        backgroundImage: 'none',
+        boxShadow: 'none',
+        '&::before': { display: 'none' },
+        '&:first-of-type, &:last-of-type': { borderRadius: 0 },
+        '&.Mui-expanded': { margin: 0 },
+      }}
+    >
+      <AccordionSummary
+        expandIcon={<ExpandMoreIcon sx={{ fontSize: 18 }} />}
+        sx={{
+          minHeight: 44,
+          px: 0,
+          py: 0,
+          '&.Mui-expanded': { minHeight: 44 },
+          '& .MuiAccordionSummary-content, & .MuiAccordionSummary-content.Mui-expanded': { margin: 0 },
+        }}
+      >
+        <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+          <PhotoCameraIcon sx={{ mr: 1, fontSize: 18, color: 'text.secondary' }} />
+          <Typography sx={{ fontSize: 15, fontWeight: 500 }}>
+            {t('painting.workspace.parameters.characterReferences', { count: images.length, max: 12 })}
+          </Typography>
+          <Tooltip title={disabled
+            ? t('painting.workspace.parameters.removeVibesFirst')
+            : t('painting.workspace.parameters.characterReferencesHelp')} arrow>
+            <InfoIcon sx={{ ml: 0.75, fontSize: 16, color: 'text.secondary' }} />
           </Tooltip>
-        </Typography>
+        </Box>
+      </AccordionSummary>
+      <AccordionDetails sx={{ px: 0, pt: 1, pb: 2, opacity: disabled ? 0.5 : 1, transition: 'opacity 0.2s' }}>
 
-        <Stack spacing={0.5} sx={{ mt: 1 }}>
+        <Stack spacing={1.25}>
           {images.map((img, index) => (
-            <Paper key={img.id} variant="outlined" sx={{ p: 0.75, opacity: img.disabled ? 0.5 : 1, borderRadius: 0.5 }}>
-              {/* 第一行：删除按钮 | 启用开关 | 类型选择 */}
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.5 }}>
-                <IconButton
-                  size="small"
-                  onClick={() => deleteImage(img.id)}
-                  sx={{ p: 0.25 }}
-                >
-                  <DeleteIcon sx={{ fontSize: 16 }} />
-                </IconButton>
-                <Button
-                  size="small"
-                  variant={img.disabled ? "outlined" : "contained"}
-                  onClick={() => updateImage(img.id, 'disabled', !img.disabled)}
-                  disabled={disabled}
-                  sx={{
-                    minWidth: 'auto',
-                    px: 1,
-                    py: 0.25,
-                    fontSize: '0.7rem',
-                    textTransform: 'none',
-                  }}
-                >
-                  {img.disabled
-                    ? t('painting.workspace.parameters.disabled')
-                    : t('painting.workspace.parameters.enabled')}
-                </Button>
-                <FormControl size="small" sx={{ flex: 1 }}>
+            <Paper key={img.id} variant="outlined" sx={{ bgcolor: 'transparent', borderRadius: 1, overflow: 'hidden', backgroundImage: 'none' }}>
+              {/* 类型靠左、操作靠右；标题栏底色与正文形成轻微层次。 */}
+              <Box sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 0.75,
+                px: 1.25,
+                py: 0.75,
+                borderBottom: '1px solid',
+                borderColor: 'divider',
+                bgcolor: (theme) => alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? 0.16 : 0.04),
+              }}>
+                <FormControl size="small" sx={{ minWidth: 96, maxWidth: 'calc(100% - 72px)' }}>
                   <Select
                     value={img.type}
                     onChange={(e) => updateImage(img.id, 'type', e.target.value)}
                     disabled={img.disabled || disabled}
-                    sx={{ fontSize: '0.7rem', height: 24, '.MuiSelect-select': { py: 0.25, pl: 1 } }}
+                    inputProps={{ 'aria-label': t('painting.workspace.parameters.referenceType') }}
+                    sx={{ fontSize: '0.75rem', height: 30, '.MuiSelect-select': { py: 0.5, pl: 1 } }}
                   >
                     <MenuItem value="character" sx={{ fontSize: '0.75rem' }}>{t('painting.workspace.parameters.referenceTypeCharacter')}</MenuItem>
                     <MenuItem value="style" sx={{ fontSize: '0.75rem' }}>{t('painting.workspace.parameters.referenceTypeStyle')}</MenuItem>
                     <MenuItem value="character&style" sx={{ fontSize: '0.75rem' }}>{t('painting.workspace.parameters.referenceTypeCharacterAndStyle')}</MenuItem>
                   </Select>
                 </FormControl>
+                <Tooltip title={t(`painting.workspace.parameters.${img.disabled ? 'enableReferenceImage' : 'disableReferenceImage'}`)} arrow>
+                  <span>
+                    <IconButton
+                      size="small"
+                      aria-label={t(`painting.workspace.parameters.${img.disabled ? 'enableReferenceImage' : 'disableReferenceImage'}`)}
+                      aria-pressed={!img.disabled}
+                      onClick={() => updateImage(img.id, 'disabled', !img.disabled)}
+                      disabled={disabled}
+                      sx={{ ...referenceActionSx, color: img.disabled ? 'text.secondary' : 'primary.main' }}
+                    >
+                      {img.disabled ? <VisibilityOffIcon sx={{ fontSize: 16 }} /> : <VisibilityIcon sx={{ fontSize: 16 }} />}
+                    </IconButton>
+                  </span>
+                </Tooltip>
+                <Box sx={{ flexGrow: 1 }} />
+                <Tooltip title={t('painting.workspace.parameters.deleteReferenceImage')} arrow>
+                  <span>
+                    <IconButton
+                      size="small"
+                      aria-label={t('painting.workspace.parameters.deleteReferenceImage')}
+                      onClick={() => deleteImage(img.id)}
+                      disabled={disabled}
+                      sx={{ ...referenceActionSx, color: 'text.secondary', '&:hover': { bgcolor: 'action.focus', color: 'error.main' } }}
+                    >
+                      <DeleteIcon sx={{ fontSize: 16 }} />
+                    </IconButton>
+                  </span>
+                </Tooltip>
               </Box>
 
               {/* 第二行：预览图 + 滑块 */}
-              <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+              <Box sx={{ display: 'flex', gap: 1.25, alignItems: 'center', p: 1.25, opacity: img.disabled ? 0.5 : 1 }}>
                 {/* 预览图 */}
                 <Box sx={{
-                  width: 64,
-                  height: 48,
+                  width: 72,
+                  height: 64,
                   borderRadius: 0.5,
                   overflow: 'hidden',
                   bgcolor: 'black',
@@ -305,20 +359,21 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
                 }}>
                   <img
                     src={img.displayUrl}
-                  alt={t('painting.workspace.parameters.referenceImageNumber', { index: index + 1 })}
+                    alt={t('painting.workspace.parameters.referenceImageNumber', { index: index + 1 })}
                     style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                   />
                 </Box>
 
                 {/* 滑块区域 */}
-                <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+                <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
                   {/* Strength 滑块 */}
-                  <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                    <Typography variant="caption" sx={{ minWidth: 48, opacity: 0.8, fontSize: '0.7rem' }}>{t('painting.workspace.parameters.strengthShort')}</Typography>
-                    <Typography variant="caption" sx={{ minWidth: 24, fontSize: '0.7rem', mr: 0.5 }}>{img.strength.toFixed(2)}</Typography>
+                  <Box sx={{ display: 'flex', alignItems: 'center', minHeight: 30 }}>
+                    <Typography sx={{ minWidth: 52, color: 'text.secondary', fontSize: 12 }}>{t('painting.workspace.parameters.strengthShort')}</Typography>
+                    <Typography sx={{ minWidth: 32, fontSize: 12, mr: 1 }}>{img.strength.toFixed(2)}</Typography>
                     <Slider
                       size="small"
                       value={img.strength}
+                      aria-label={t('painting.workspace.parameters.strengthShort')}
                       onChange={(e, v) => updateImage(img.id, 'strength', v)}
                       min={0} max={1} step={0.05}
                       sx={{ flexGrow: 1 }}
@@ -327,12 +382,13 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
                   </Box>
 
                   {/* Fidelity 滑块 */}
-                  <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                    <Typography variant="caption" sx={{ minWidth: 48, opacity: 0.8, fontSize: '0.7rem' }}>{t('painting.workspace.parameters.fidelityShort')}</Typography>
-                    <Typography variant="caption" sx={{ minWidth: 24, fontSize: '0.7rem', mr: 0.5 }}>{img.fidelity.toFixed(2)}</Typography>
+                  <Box sx={{ display: 'flex', alignItems: 'center', minHeight: 30 }}>
+                    <Typography sx={{ minWidth: 52, color: 'text.secondary', fontSize: 12 }}>{t('painting.workspace.parameters.fidelityShort')}</Typography>
+                    <Typography sx={{ minWidth: 32, fontSize: 12, mr: 1 }}>{img.fidelity.toFixed(2)}</Typography>
                     <Slider
                       size="small"
                       value={img.fidelity}
+                      aria-label={t('painting.workspace.parameters.fidelityShort')}
                       onChange={(e, v) => updateImage(img.id, 'fidelity', v)}
                       min={0} max={1} step={0.05}
                       sx={{ flexGrow: 1 }}
@@ -360,7 +416,7 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
             startIcon={images.length === 0 ? <PhotoCameraIcon /> : <AddIcon />}
             onClick={() => refImageInputRef.current?.click()}
             fullWidth
-            sx={{ mt: 1, borderStyle: 'dashed' }}
+            sx={{ mt: images.length > 0 ? 1.25 : 0, minHeight: 56, fontSize: 14, borderStyle: 'dashed', borderColor: 'divider' }}
             disabled={disabled}
           >
             {images.length === 0
@@ -368,8 +424,8 @@ const ImageReferenceControl = ({ onReferenceImageChange, disabled = false }) => 
               : t('painting.workspace.parameters.addMoreImages')}
           </Button>
         )}
-      </Box>
-    </Tooltip>
+      </AccordionDetails>
+    </Accordion>
   );
 };
 

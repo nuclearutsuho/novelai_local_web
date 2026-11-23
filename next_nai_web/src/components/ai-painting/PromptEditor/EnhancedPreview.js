@@ -1,7 +1,8 @@
 import { userStorage } from '@/utils/userStorage.mjs';
 // EnhancedPreview.js
-import React, { useState, useEffect } from 'react';
+import React, { useMemo } from 'react';
 import { Box, Typography, Tooltip, Paper, Chip } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 // formatPromptWithHighlighting from promptUtils is not used here directly for main formatting,
 // but enhancedFormatPromptWithHighlighting is defined and used within this file.
 // import { formatPromptWithHighlighting } from './promptUtils'; 
@@ -13,8 +14,9 @@ import {
   Shuffle as ShuffleIcon // 新增图标
 } from '@mui/icons-material';
 import { useI18n } from '@/i18n/I18nProvider';
+import { getPreviewTagRanges, PROMPT_TEXT_STYLE } from './previewTags.mjs';
 
-// 扩展formatPromptWithHighlighting函数以识别随机标签和集合
+/** 保留原始字符并识别注释、权重和随机标签，返回可逐段渲染的高亮信息。 */
 export const enhancedFormatPromptWithHighlighting = (text, randomPromptConfig = null) => {
   if (!text) return [{ text: '', type: 'normal' }];
   
@@ -463,31 +465,31 @@ const getRandomCollectionPreview = (collectionInfo, randomPromptConfig, t) => {
 };
 
 // 自定义段落渲染组件
-const SegmentRenderer = ({ segment, randomPromptConfig, t }) => {
+const SegmentRenderer = ({ segment, randomPromptConfig, t, children }) => {
   // ... (保持 SegmentRenderer 的其他 type 处理不变)
   if (segment.type === 'comment') {
     return (
-      <Typography component="span" sx={{ color: 'grey.500', backgroundColor: 'rgba(0, 0, 0, 0.05)', textDecoration: 'line-through', borderRadius: '2px', padding: '1px 0', fontFamily: 'inherit', fontSize: 'inherit' }}>
-        {segment.text}
-      </Typography>
+      <Box component="span" sx={{ color: 'grey.500', backgroundColor: 'rgba(0, 0, 0, 0.05)', textDecoration: 'line-through', borderRadius: '2px' }}>
+        {children}
+      </Box>
     );
   } else if (segment.type === 'weight-up') {
     return (
-      <Typography component="span" sx={{ backgroundColor: 'rgba(255, 0, 0, 0.2)', borderRadius: '2px', padding: '1px 2px', fontFamily: 'inherit', fontSize: 'inherit' }}>
-        {segment.text}
-      </Typography>
+      <Box component="span" sx={{ backgroundColor: 'rgba(255, 0, 0, 0.2)', borderRadius: '2px' }}>
+        {children}
+      </Box>
     );
   } else if (segment.type === 'weight-down') {
     return (
-      <Typography component="span" sx={{ backgroundColor: 'rgba(0, 60, 255, 0.2)', borderRadius: '2px', padding: '1px 2px', fontFamily: 'inherit', fontSize: 'inherit' }}>
-        {segment.text}
-      </Typography>
+      <Box component="span" sx={{ backgroundColor: 'rgba(0, 60, 255, 0.2)', borderRadius: '2px' }}>
+        {children}
+      </Box>
     );
   } else if (segment.type === 'weight-negative') {
     return (
-      <Typography component="span" sx={{ backgroundColor: 'rgba(0, 20, 255, 0.2)', color: 'error.dark', borderRadius: '2px', padding: '1px 2px', fontFamily: 'inherit', fontSize: 'inherit', fontWeight: 'bold', border: '1px dashed rgba(25, 0, 255, 0.5)'}}>
-        {segment.text}
-      </Typography>
+      <Box component="span" sx={{ backgroundColor: 'rgba(0, 20, 255, 0.2)', color: 'error.main', borderRadius: '2px', textDecoration: 'underline dashed' }}>
+        {children}
+      </Box>
     );
   } else if (segment.type === 'random-tag') {
     return (
@@ -496,9 +498,9 @@ const SegmentRenderer = ({ segment, randomPromptConfig, t }) => {
         arrow placement="top"
         componentsProps={{ tooltip: { sx: { bgcolor: 'background.paper', color: 'text.primary', boxShadow: 3, '& .MuiTooltip-arrow': { color: 'background.paper' } } } }}
       >
-        <Typography component="span" sx={{ borderBottom: '1px dashed purple', cursor: 'help', fontFamily: 'inherit', fontSize: 'inherit', position: 'relative', '&::after': { content: '"ⓡ"', fontSize: '0.7em', verticalAlign: 'super', color: 'purple', ml: 0.5 }}}>
-          {segment.categoryName}
-        </Typography>
+        <Box component="span" sx={{ textDecoration: 'underline dashed purple', cursor: 'help' }}>
+          {segment.text}
+        </Box>
       </Tooltip>
     );
   } else if (segment.type === 'random-collection') {
@@ -508,13 +510,13 @@ const SegmentRenderer = ({ segment, randomPromptConfig, t }) => {
         arrow placement="top"
         componentsProps={{ tooltip: { sx: { bgcolor: 'background.paper', color: 'text.primary', boxShadow: 3, '& .MuiTooltip-arrow': { color: 'background.paper' } } } }}
       >
-        <Typography component="span" sx={{ borderBottom: '1px dashed teal', cursor: 'help', fontFamily: 'inherit', fontSize: 'inherit', position: 'relative', '&::after': { content: '"ⓒ"', fontSize: '0.7em', verticalAlign: 'super', color: 'teal', ml: 0.5 }}}>
-          {segment.collectionName}
-        </Typography>
+        <Box component="span" sx={{ textDecoration: 'underline dashed teal', cursor: 'help' }}>
+          {segment.text}
+        </Box>
       </Tooltip>
     );
   } else {
-    return segment.text;
+    return children;
   }
 };
 
@@ -540,8 +542,8 @@ const processBionicText = (text) => {
     if (match[1]) { 
       parts.push(<span key={`word-${match.index}`}>{bionicRead(match[0])}</span>);
     } else if (match[2]) { 
-      const chars = match[0].split('');
-      parts.push(<span key={`word-${match.index}`}>{chars.map((char, i) => <span key={i}>{bionicRead(char)}</span>)}</span>);
+      // 非英文内容无需拆字加粗，保留 emoji 的代理对和连接符组合。
+      parts.push(<span key={`word-${match.index}`}>{match[2]}</span>);
     }
     lastIndex = match.index + match[0].length;
   }
@@ -551,41 +553,74 @@ const processBionicText = (text) => {
   return parts;
 };
 
-const EnhancedPreview = ({ text, randomPromptConfig }) => {
+/** 渲染不改变字符位置的提示词预览，全文标签范围由翻译查询与输入交互共同使用。 */
+const EnhancedPreview = ({ text, randomPromptConfig, scrollRef, onScroll, overlay = false, textStyle,
+  tags = getPreviewTagRanges(text), translations = {}, underline = true, activeTag = null, previewProps }) => {
   const { t } = useI18n();
-  const [segments, setSegments] = useState([]);
-  
-  useEffect(() => {
-    if (text) {
-      const formattedSegments = enhancedFormatPromptWithHighlighting(text, randomPromptConfig);
-      setSegments(formattedSegments);
-    } else {
-      setSegments([]);
-    }
+  const segments = useMemo(() => {
+    let offset = 0;
+    return enhancedFormatPromptWithHighlighting(text, randomPromptConfig).map((segment) => {
+      const start = offset;
+      offset += segment.text.length;
+      return { ...segment, start, end: offset };
+    });
   }, [text, randomPromptConfig]);
-  
-  if (!text) return null;
-  
+
   return (
-    <Paper 
-      elevation={0} 
-      sx={{ p: 2, height: '100%', overflowY: 'auto', bgcolor: 'rgba(0, 0, 0, 0.02)', borderRadius: 2, border: '1px dashed rgba(0, 0, 0, 0.1)'}}
-    >
-      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-        {t('painting.tools.promptEditor.preview.title')}:
-      </Typography>
-      <Box sx={{ fontFamily: '"Roboto Mono", monospace', fontSize: '13px', lineHeight: 1.5 }}>
-        {segments.map((segment, index) => (
-          <React.Fragment key={index}>
-            {segment.type === 'normal' ? (
-              processBionicText(segment.text)
-            ) : (
-              <SegmentRenderer segment={segment} randomPromptConfig={randomPromptConfig} t={t} />
-            )}
-          </React.Fragment>
-        ))}
+    <Box sx={{ position: 'relative', height: '100%', minHeight: 0, pointerEvents: overlay ? 'none' : undefined }}>
+      <Box ref={scrollRef} {...(!overlay ? previewProps : {})} onScroll={onScroll}
+        aria-hidden={overlay || undefined} data-prompt-preview="true" sx={{
+          ...PROMPT_TEXT_STYLE, ...textStyle, color: 'text.primary',
+          // 叠加预览必须与 textarea 保持同一字重，避免回退字体的粗体字宽影响光标位置。
+          '& b': overlay ? { fontWeight: 'inherit' } : undefined,
+          // 只改变底色，不放大文字或增加边距；跨行和跨权重片段仍对应同一份原文。
+          '--prompt-translation-highlight': (theme) => alpha(theme.palette.primary.main, 0.14),
+          '--prompt-translation-pulse': (theme) => alpha(theme.palette.primary.main, 0.32),
+          '& [data-preview-active="true"]': {
+            backgroundColor: 'var(--prompt-translation-highlight)',
+            borderRadius: '3px', boxDecorationBreak: 'clone', WebkitBoxDecorationBreak: 'clone',
+            animation: 'promptTranslationHighlight 450ms ease-out',
+            '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+          },
+          '@keyframes promptTranslationHighlight': {
+            from: { backgroundColor: 'var(--prompt-translation-pulse)' },
+            to: { backgroundColor: 'var(--prompt-translation-highlight)' },
+          },
+        }}>
+        {segments.map((segment, index) => {
+          const content = [];
+          let cursor = 0;
+          // 先解析全文再与高亮段相交，artist: 和多层权重不会被高亮拆段误当成新词。
+          const segmentTags = tags.filter((tag) => tag.start < segment.end && tag.end > segment.start);
+          for (const tag of segmentTags) {
+            const start = Math.max(tag.start, segment.start) - segment.start;
+            const end = Math.min(tag.end, segment.end) - segment.start;
+            content.push(<React.Fragment key={`before-${start}`}>{processBionicText(segment.text.slice(cursor, start))}</React.Fragment>);
+            const original = segment.text.slice(start, end);
+            const translated = translations[tag.key];
+            const isActive = activeTag?.start === tag.start && activeTag?.end === tag.end;
+            content.push(translated ? (
+              <Box component="span" key={start} data-preview-translation={translated}
+                data-preview-start={tag.start} data-preview-end={tag.end}
+                data-preview-active={isActive || undefined}
+                role={overlay ? undefined : 'button'} tabIndex={overlay ? undefined : 0}
+                aria-pressed={overlay ? undefined : isActive}
+                aria-label={overlay ? undefined : `${text.slice(tag.start, tag.end)} · ${translated}`}
+                sx={{ textDecoration: underline ? 'underline dotted' : 'none', textUnderlineOffset: '3px', cursor: 'help',
+                  textDecorationColor: (theme) => alpha(theme.palette.text.primary, 0.32),
+                  '&:focus-visible': { outline: '1px solid', outlineColor: 'primary.main', borderRadius: '2px' } }}>
+                {processBionicText(original)}
+              </Box>
+            ) : <React.Fragment key={start}>{processBionicText(original)}</React.Fragment>);
+            cursor = end;
+          }
+          content.push(<React.Fragment key="tail">{processBionicText(segment.text.slice(cursor))}</React.Fragment>);
+          return <SegmentRenderer key={index} segment={segment} randomPromptConfig={randomPromptConfig} t={t}>{content}</SegmentRenderer>;
+        })}
+        {/* textarea 会为末尾换行保留新一行，预览也必须保留相同的行高。 */}
+        {text.endsWith('\n') ? <span>{'\u200b'}</span> : null}
       </Box>
-    </Paper>
+    </Box>
   );
 };
 

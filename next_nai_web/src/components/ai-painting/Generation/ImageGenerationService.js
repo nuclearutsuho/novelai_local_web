@@ -8,6 +8,7 @@ import {
   isNovelAIV4OrAboveModel as isV4Model,
   normalizePaintingModelId,
   sanitizeNovelAIV5GenerationParams,
+  sanitizeNovelAIReferenceParams,
 } from '../utils/modelUtils';
 import { buildNovelAIImageRequestParams } from '../utils/novelAIRequestParams.mjs';
 import {
@@ -54,7 +55,6 @@ function buildGenerationRequest(params) {
       ? params.characterControl.use_coords
       : Boolean(params.characterControl.aiDecidePosition);
   }
-
   if (params.vibeTransfer) {
     if (isV4Model(params.model)) {
       if (params.vibeTransfer.use_v4_vibe && params.vibeTransfer.reference_image_multiple) {
@@ -70,7 +70,7 @@ function buildGenerationRequest(params) {
 
   if (params.imageToImage) {
     requestBody.image = extractBase64FromDataUrl(params.imageToImage.image);
-    requestBody.noise = params.imageToImage.noise || 0;
+    requestBody.noise = params.imageToImage.noise ?? 0;
     requestBody.strength = params.imageToImage.strength ?? 0.7;
     requestBody.action = true;
 
@@ -99,6 +99,18 @@ function buildGenerationRequest(params) {
   if (params.batch_id) requestBody.batch_id = params.batch_id;
   if (Number.isInteger(params.index)) requestBody.index = params.index;
   if (Number.isInteger(params.batch_size)) requestBody.batch_size = params.batch_size;
+  // 普通生成不携带版本编辑态；用户启用作品后才传给本地后端保存。
+  if (params.version_context) {
+    requestBody.version_context = {
+      work_id: params.version_context.work_id,
+      parent_version_id: params.version_context.parent_version_id,
+    };
+    if (params.version_editor) {
+      requestBody.version_editor = params.version_editor;
+    } else if (Array.isArray(params.characterControl?.characterTabs)) {
+      requestBody.version_editor = { characterTabs: params.characterControl.characterTabs };
+    }
+  }
   return requestBody;
 }
 
@@ -110,10 +122,19 @@ function buildGenerationRequest(params) {
  * @returns {Promise<object>} 原生成上下文可直接消费的结果。
  */
 const generateImage = async (requestParams, onProgress = () => {}, checkOwner = () => {}) => {
-  const params = sanitizeNovelAIV5GenerationParams({
+  const cfg = Number(requestParams.guidanceScale ?? 5);
+  // 老草稿或外部 PNG 也可能带入超范围值；拒绝提交，不让旧后端静默截断。
+  if (!Number.isFinite(cfg) || cfg < 0 || cfg > 10) {
+    return createGenerationFailure(GENERATION_ERROR_CODES.NOVELAI_GUIDANCE_SCALE_INVALID, { category: 'parameter' });
+  }
+  if (!apiClient.isStudio() && requestParams.model === 'nai-diffusion-5-curated' && requestParams.imageToImage?.mask) {
+    return createGenerationFailure(GENERATION_ERROR_CODES.NOVELAI_INPAINT_MODEL_NOT_SUPPORTED);
+  }
+  const params = sanitizeNovelAIReferenceParams(sanitizeNovelAIV5GenerationParams({
     ...requestParams,
+    guidanceScale: cfg,
     model: normalizePaintingModelId(requestParams?.model),
-  }, { studioMode: apiClient.isStudio() });
+  }, { studioMode: apiClient.isStudio() }));
   onProgress({ status: 'processing', queuePosition: 0, model: params.model });
 
   try {
@@ -156,6 +177,10 @@ const generateImage = async (requestParams, onProgress = () => {}, checkOwner = 
       downloadUrl: displayUrl,
       objectUrlToRevoke: displayUrl,
       cachedBlob,
+      saveError: generatedImage.save_error || null,
+      savedFile: generatedImage.saved_file || null,
+      version: generatedImage.version || null,
+      versionError: generatedImage.version_error || null,
       seed: generatedImage.seed ?? params.seed,
       completedAt: new Date().toISOString(),
       prompt: params.positivePrompt,

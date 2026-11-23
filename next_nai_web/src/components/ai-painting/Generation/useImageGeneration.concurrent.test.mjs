@@ -36,9 +36,10 @@ let source = await readFile(new URL('./useImageGeneration.js', import.meta.url),
 source = source.replace("from 'react'", `from '${fixtureUrl}'`)
   .replace("from './ImageGenerationService'", `from '${fixtureUrl}'`)
   .replace("import apiClient from '@/utils/ApiClient';", `import { apiClient } from '${fixtureUrl}';`)
-  .replace("from '@/utils/userStorage.mjs'", `from '${fixtureUrl}'`)
-  .replace("from '@/utils/mediaAssets'", `from '${fixtureUrl}'`)
-  .replace("from '@/utils/StudioBatchFlow.mjs'", `from '${new URL('../../../utils/StudioBatchFlow.mjs', import.meta.url).href}'`)
+  .replace("from '@/utils/browserCapabilities.mjs'", `from '${new URL('../../../utils/browserCapabilities.mjs', import.meta.url).href}'`)
+  .replace("from '../../../utils/userStorage.mjs'", `from '${fixtureUrl}'`)
+  .replace("from '../../../utils/mediaAssets.js'", `from '${fixtureUrl}'`)
+  .replace("from '../../../utils/StudioBatchFlow.mjs'", `from '${new URL('../../../utils/StudioBatchFlow.mjs', import.meta.url).href}'`)
   .replace("from '../tools/BatchGeneration/BatchGenerationService'", `from '${new URL('../tools/BatchGeneration/BatchGenerationService.js', import.meta.url).href}'`)
   .replace("from './errors'", `from '${new URL('./errors.js', import.meta.url).href}'`);
 const { default: runGenerationFixture } = await import(url(source));
@@ -70,7 +71,7 @@ test('真实生成 hook 不再被单任务引用锁串行化，重复点击不�
 test('官方直连与 Director 工具仍逐张执行，不进入 Studio 并发批次', async () => {
   const { default: controller } = await import('../tools/BatchGeneration/BatchGenerationService.js');
   const oldDelay = controller.config.bufferTime;
-  controller.config.bufferTime = 15; // 即使旧配置仍存在，生产 hook 也不再调用等待。
+  controller.config.bufferTime = 0; // 此处检查串行，官方直连 15 秒等待由批量控制器合约单独验证。
   try {
     for (const studio of [false, true]) {
       fixture.effects.length = 0;
