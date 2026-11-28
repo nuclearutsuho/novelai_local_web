@@ -62,7 +62,7 @@ import {
   createFeatheredPatchCanvas,
   cropWorldRectToDataUrl,
   worldRectHasVisibleContent,
-  dataUrlToBlob,
+  getInpaintExportBlob,
   exportContentCanvas,
   extractMaskedPatchCanvas,
   getCanvasAlphaBounds,
@@ -1464,7 +1464,9 @@ const InpaintWorkspacePanel = forwardRef(({
       return exportResult;
     }
 
-    const blob = await dataUrlToBlob(exportResult.dataUrl);
+    const blob = await getInpaintExportBlob(exportResult, sourceImage, sourceImage?.src
+      ? await loadImageElement(sourceImage.src).catch(() => null)
+      : null);
     const fileName = `${background === 'white' ? 'inpaint-white' : 'inpaint-transparent'}-${Date.now()}.png`;
     saveAs(blob, fileName);
     showNotification?.(t('painting.workspace.inpaint.fileExported'), 'success');

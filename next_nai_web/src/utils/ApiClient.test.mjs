@@ -133,6 +133,29 @@ test('标签补全保留已有译名，响应缺少标签列表时进入错误�
   await assert.rejects(client.getPrompt('blue'), { message: 'TAG_SUGGESTIONS_INVALID' });
 });
 
+test('Studio 查询保留别名与汉字，优先读取 translation 并兼容 zh', async (t) => {
+  const client = new ApiClient();
+  t.mock.method(client, 'isStudio', () => true);
+  const queries = [];
+  t.mock.method(client, 'request', async (path) => {
+    const url = new URL(path, 'https://example.test');
+    assert.equal(url.pathname, '/studio/tags');
+    queries.push(url.searchParams.get('prompt'));
+    return { tags: [
+      { tag: 'long hair', tag_name: 'long_hair', translation: '长发', zh: '旧译' },
+      { tag_name: 'twintails', zh: '双马尾' },
+      { tag: 'hairband', count: 2 },
+    ] };
+  });
+  for (const query of ['长', 'changfa', 'smw', '/lh']) {
+    const { tags } = await client.getPrompt(query);
+    assert.deepEqual(tags.map(({ name, translation }) => [name, translation]), [
+      ['long hair', '长发'], ['twintails', '双马尾'], ['hairband', undefined],
+    ]);
+  }
+  assert.deepEqual(queries, ['长', 'changfa', 'smw', '/lh']);
+});
+
 test('图库 Blob 上传保留原始字节和请求内容类型', async (t) => {
   const blob = new Blob(['final-image'], { type: 'image/png' });
   t.mock.method(globalThis, 'fetch', async (_url, options) => {

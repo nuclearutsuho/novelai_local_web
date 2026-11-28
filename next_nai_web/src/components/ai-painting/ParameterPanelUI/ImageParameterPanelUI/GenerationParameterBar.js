@@ -1,42 +1,28 @@
 "use client";
 
 import React, { useCallback, useId, useRef, useState } from 'react';
+import { Slider } from '@mui/material';
+import InfoIcon from '@mui/icons-material/InfoOutlined';
 import {
   Box, ButtonBase, FormControl, IconButton, InputAdornment, InputLabel,
-  MenuItem, MenuList, Popover, Select, Slider, TextField, Tooltip, Typography,
+  MenuItem, MenuList, Popover, Select, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
   ArrowRight as ArrowRightIcon, Check as CheckIcon, Close as CloseIcon,
-  InfoOutlined as InfoIcon, Refresh as RefreshIcon, Shuffle as ShuffleIcon,
+  Refresh as RefreshIcon, Shuffle as ShuffleIcon,
 } from '@mui/icons-material';
 import LockableSlider from '@/components/muiWrappers/LockableSlider';
 import ExtraConfiguration from './ExtraConfiguration';
+import { SAMPLER_OPTIONS as samplerOptions, NOISE_SCHEDULE_OPTIONS as noiseScheduleOptions, NOVELAI_PARAMETER_RANGES } from '../../utils/generationOptions';
 import { useI18n } from '@/i18n/I18nProvider';
 import { getGenerationBatchLimit } from '@/utils/StudioBatchFlow.mjs';
-
-const samplerOptions = [
-  { value: 'k_euler', label: 'Euler' },
-  { value: 'k_euler_ancestral', label: 'Euler Ancestral' },
-  { value: 'k_dpmpp_2s_ancestral', label: 'DPM++ 2S Ancestral' },
-  { value: 'k_dpmpp_2m_sde', label: 'DPM++ 2M SDE' },
-  { value: 'k_dpmpp_2m', label: 'DPM++ 2M' },
-  { value: 'k_dpmpp_sde', label: 'DPM++ SDE' },
-  { value: 'ddim_v3', label: 'DDIM' },
-];
-
-const noiseScheduleOptions = [
-  { value: 'native', label: 'noiseNative' },
-  { value: 'karras', label: 'noiseKarras' },
-  { value: 'exponential', label: 'noiseExponential' },
-  { value: 'polyexponential', label: 'noisePolyexponential' },
-];
 
 /**
  * 显示生成按钮上方的参数摘要，在对应项上方编辑同一份生成参数。
  * @param {object} props 当前参数、模型限制和现有参数修改回调。
  * @returns {React.ReactElement} 参数条及其编辑浮层。
  */
-export default function GenerationParameterBar({ params, isStudioMode, maxSteps, isV5Medium, handleParamChange, handleSeedChange, handleClearSeed, handleSmeaChange, handleDynChange, handleResetParamsConfirm }) {
+export default function GenerationParameterBar({ params, isStudioMode, maxSteps, isV5Medium, handleParamChange, handleSeedChange, handleClearSeed, handleSmeaChange, handleDynChange, handleResetParamsConfirm, onExportParameters }) {
   const { t } = useI18n();
   const batchLimit = getGenerationBatchLimit(isStudioMode);
   const id = useId();
@@ -58,7 +44,7 @@ export default function GenerationParameterBar({ params, isStudioMode, maxSteps,
   const samplerLabel = samplerOptions.find(option => option.value === params.sampler)?.label;
   const items = [
     { key: 'steps', label: t('painting.workspace.parameters.stepsShort'), title: t('painting.workspace.parameters.samplingSteps'), value: params.steps },
-    { key: 'guidanceScale', label: t('painting.workspace.parameters.guidanceShort'), title: t('painting.workspace.parameters.cfgScale'), value: params.guidanceScale.toFixed(1) },
+    { key: 'guidanceScale', label: t('painting.workspace.parameters.guidanceShort'), title: t('painting.workspace.parameters.cfgScale'), value: Number(params.guidanceScale ?? 5).toFixed(1) },
     { key: 'seed', label: t('painting.workspace.parameters.seed'), title: t('painting.workspace.parameters.seed'), value: randomSeed ? t('painting.workspace.parameters.randomSeed') : params.seed },
     { key: 'sampler', label: t('painting.workspace.parameters.sampler'), title: t('painting.workspace.parameters.sampler'), value: samplerLabel },
   ];
@@ -83,6 +69,7 @@ export default function GenerationParameterBar({ params, isStudioMode, maxSteps,
         {items.map(item => (
           <Tooltip key={item.key} title={`${item.title}: ${item.value}`} arrow>
             <ButtonBase
+              data-tour={item.key}
               onClick={event => setEditor({ key: item.key, anchor: event.currentTarget, open: true })}
               aria-label={`${item.title}: ${item.value}`}
               aria-haspopup="dialog"
@@ -124,13 +111,13 @@ export default function GenerationParameterBar({ params, isStudioMode, maxSteps,
         transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
         marginThreshold={8}
         slotProps={{ backdrop: { sx: { backgroundColor: 'transparent' } }, paper: {
-          id: `${id}-editor`, role: 'dialog', 'aria-labelledby': `${id}-title`,
+          id: `${id}-editor`, 'data-tour-editor': editor?.key, role: 'dialog', 'aria-labelledby': `${id}-title`,
           sx: { width: 320, maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100dvh - 176px)', p: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, backgroundImage: 'none' },
         } }}
       >
         <Box sx={{ position: 'sticky', top: 0, zIndex: 1, bgcolor: 'background.paper', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, px: 2, py: 1.5, borderBottom: 1, borderColor: 'divider' }}>
           <Typography id={`${id}-title`} sx={{ fontSize: '0.9375rem', fontWeight: 600 }}>{title}</Typography>
-          <IconButton size="small" onClick={closeEditor} aria-label={t('painting.workspace.actions.close')}><CloseIcon fontSize="small" /></IconButton>
+          <IconButton size="small" data-tour="dialogClose" onClick={closeEditor} aria-label={t('painting.workspace.actions.close')}><CloseIcon fontSize="small" /></IconButton>
         </Box>
         <Box ref={observeContent} sx={{ p: 2 }}>
         {sliderField && (
@@ -140,9 +127,12 @@ export default function GenerationParameterBar({ params, isStudioMode, maxSteps,
               value={params[sliderField.key]}
               onChange={event => {
                 if (event.target.value === '') return;
-                const value = Number(Number(event.target.value).toFixed(sliderField.key === 'steps' ? 0 : 1));
-                handleParamChange(sliderField.key, Math.min(sliderField.max, Math.max(sliderField.min, value)));
+                const value = sliderField.key === 'guidanceScale' ? Number(event.target.value) : Math.round(Number(event.target.value));
+                handleParamChange(sliderField.key, sliderField.key === 'guidanceScale' ? value : Math.min(sliderField.max, Math.max(sliderField.min, value)));
               }}
+              error={sliderField.key === 'guidanceScale' && (params.guidanceScale < 0 || params.guidanceScale > 10)}
+              helperText={sliderField.key === 'guidanceScale' && (params.guidanceScale < 0 || params.guidanceScale > 10)
+                ? t('painting.workspace.errors.guidanceScaleInvalid') : undefined}
               slotProps={{
                 htmlInput: { min: sliderField.min, max: sliderField.max, step: sliderField.step },
                 input: { readOnly: sliderField.readOnly, endAdornment: <InputAdornment position="end"><Tooltip title={t(`painting.workspace.parameters.${sliderField.help}`)} arrow><InfoIcon sx={{ fontSize: 18 }} /></Tooltip></InputAdornment> },
@@ -186,7 +176,7 @@ export default function GenerationParameterBar({ params, isStudioMode, maxSteps,
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             {!isV5Medium && <LockableSlider
               label={t('painting.workspace.parameters.promptGuidanceRescale')} value={params.promptGuidanceRescale}
-              min={0} max={1} step={0.02} onChange={value => handleParamChange('promptGuidanceRescale', value)}
+              min={NOVELAI_PARAMETER_RANGES.promptGuidanceRescale.min} max={NOVELAI_PARAMETER_RANGES.promptGuidanceRescale.max} step={NOVELAI_PARAMETER_RANGES.promptGuidanceRescale.step} onChange={value => handleParamChange('promptGuidanceRescale', value)}
               tooltip={t('painting.workspace.parameters.promptGuidanceRescaleHelp')} valueLabelFormat={value => value.toFixed(2)}
             />}
             {!isV5Medium && <FormControl fullWidth size="small">
@@ -206,6 +196,7 @@ export default function GenerationParameterBar({ params, isStudioMode, maxSteps,
               handleParamChange={handleParamChange}
               handleSmeaChange={handleSmeaChange}
               handleDynChange={handleDynChange}
+              onExportParameters={onExportParameters}
               handleResetParamsConfirm={() => { closeEditor(); handleResetParamsConfirm(); }}
             />
           </Box>

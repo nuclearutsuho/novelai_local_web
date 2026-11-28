@@ -2,6 +2,7 @@
 
 import React from 'react';
 import NextImage from 'next/image';
+import { imageDropHighlight } from './imageDropHighlight';
 import LockableSlider from '@/components/muiWrappers/LockableSlider';
 import {
   Box,
@@ -317,10 +318,7 @@ const VibePanel = ({
         borderTop: '1px solid',
         borderColor: 'divider',
         borderRadius: 0,
-        bgcolor: isVibeDragging && !blocked ? 'action.hover' : 'transparent',
-        outline: isVibeDragging && !blocked ? '2px solid' : 'none',
-        outlineColor: 'primary.main',
-        outlineOffset: -2,
+        bgcolor: 'transparent',
         backgroundImage: 'none',
         boxShadow: 'none',
         '&::before': { display: 'none' },
@@ -335,6 +333,7 @@ const VibePanel = ({
           px: 0,
           py: 0,
           bgcolor: 'transparent',
+          ...(isVibeDragging && !blocked && imageDropHighlight),
           '&.Mui-expanded': { minHeight: 44 },
           '& .MuiAccordionSummary-content, & .MuiAccordionSummary-content.Mui-expanded': { margin: 0 },
         }}
@@ -342,7 +341,7 @@ const VibePanel = ({
         <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0, flexWrap: 'wrap', columnGap: 1, rowGap: 0.25 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
             <StyleIcon sx={{ mr: 1, fontSize: 18, color: 'text.secondary' }} />
-            <Typography sx={{ fontSize: 15, fontWeight: 500 }}>{t('painting.workspace.parameters.vibeTransfer')}</Typography>
+            <Typography sx={{ fontSize: '0.875rem', fontWeight: 600 }}>{t('painting.workspace.parameters.vibeTransfer')}</Typography>
           </Box>
           {vibeImages.length > 0 && <Tooltip title={blocked ? t(blockedMessageKey) : ''} describeChild arrow>
             <Typography component="span" variant="caption" sx={{ color: blocked ? 'warning.main' : enabledVibeCount > 0 ? 'primary.main' : 'text.secondary' }}>

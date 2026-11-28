@@ -141,7 +141,10 @@ class FakeStudio:
         if path == "session":
             return {"user": {"id": self.users[token], "username": "test-admin"}, "capabilities": {"generation": False}, "expires_at": self.expires_at}
         if path == "tags":
-            return {"tags": [{"tag": "blue hair", "confidence": 0.9}]}
+            return {"tags": [
+                {"tag": "blue hair", "confidence": 0.9},
+                {"tag": "long hair", "tag_name": "long_hair", "translation": "长发", "source": "studio"},
+            ]}
         return {"items": []}
 
 
@@ -190,7 +193,10 @@ def test_tags_use_bound_studio_session_and_preserve_native_query(bridge):
     assert client.get(url, base_url=ORIGIN).status_code == 401
     complete(client, start(client))
     response = client.get(url, base_url=ORIGIN, headers={"X-Idlecloud-User": "1"})
-    assert response.json == {"tags": [{"tag": "blue hair", "confidence": 0.9}]}
+    assert response.json == {"tags": [
+        {"tag": "blue hair", "confidence": 0.9},
+        {"tag": "long hair", "tag_name": "long_hair", "translation": "长发", "source": "studio"},
+    ]}
     assert response.headers["Cache-Control"] == "no-store"
     assert fake.calls[-1][:2] == ("POST", "tags")
     assert fake.calls[-1][3] == {"prompt": "blue hair", "model": "nai-diffusion-4-5-full"}
@@ -403,3 +409,26 @@ def test_recent_results_requires_identity_and_valid_cursor(bridge):
     assert fake.calls[-1][1] == 'results/recent?before=123'
     assert client.get(url + '?before=1%26user_id=2', base_url=ORIGIN, headers=headers).status_code == 400
     assert client.get(url, base_url=ORIGIN, headers={'X-Idlecloud-User': '2'}).status_code == 409
+
+
+@pytest.mark.parametrize("endpoint,count", [("tasks", 1), ("plans", 64)])
+def test_studio_v5_precise_references_forward_native_arrays(bridge, endpoint, count):
+    from test_app_images import v5_reference_body
+    client, fake, _ = bridge
+    credentials = complete(client, start(client)).json
+    parameters = v5_reference_body("nai-diffusion-5-full", count=12, img2img=endpoint == "plans")
+    result = client.post(f"/api/studio/{endpoint}", base_url=ORIGIN,
+        headers={"Origin": ORIGIN, "X-CSRF-Token": credentials["csrf_token"], "X-Idlecloud-User": "1"},
+        json={"request_id": "v5-precise-fixture", "task_count": count, "parameters": parameters})
+    assert result.status_code == 200, result.json
+    body = fake.calls[-1][3]
+    assert body["task_count"] == count
+    request = body["request"]
+    assert request["model"] == parameters["model"]
+    assert request["action"] == ("img2img" if endpoint == "plans" else "generate")
+    native = request["parameters"]
+    assert native["director_reference_images"] == [image["data"] for image in parameters["director_reference_images_cached"]]
+    assert "director_reference_images_cached" not in native
+    for field in ("descriptions", "strength_values", "secondary_strength_values", "information_extracted"):
+        name = f"director_reference_{field}"
+        assert native[name] == parameters[name]

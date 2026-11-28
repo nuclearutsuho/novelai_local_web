@@ -252,14 +252,17 @@ class ApiClient {
       prompt: String(prompt || '').trim(),
     });
     if (isPaintingModelAllowed(model)) searchParams.set('model', model);
-    const result = await this.request(`${this.isStudio() ? '/studio/tags' : '/images/tags'}?${searchParams.toString()}`, { signal });
+    const studio = this.isStudio();
+    const result = await this.request(`${studio ? '/studio/tags' : '/images/tags'}?${searchParams.toString()}`, { signal });
     if (!Array.isArray(result?.tags)) throw new Error('TAG_SUGGESTIONS_INVALID');
-    // Studio 转发 tag / tag_name，补全组件统一使用 name；保留直连已有的译名。
+    // 候选统一使用 name / translation；兼容 Studio 的 zh 与旧版无译名响应。
     const tags = result.tags.flatMap(row => {
       const name = [row?.name, row?.tag, row?.tag_name].find(value => typeof value === 'string' && value.trim());
       if (!name) return [];
       const { translation, ...fields } = row;
-      return [{ ...fields, name: name.trim(), ...(typeof translation === 'string' ? { translation } : {}) }];
+      const label = studio && !(typeof translation === 'string' && translation.trim()) && typeof row.zh === 'string'
+        ? row.zh : translation;
+      return [{ ...fields, name: name.trim(), ...(typeof label === 'string' ? { translation: label } : {}) }];
     });
     return { ...result, tags };
   }

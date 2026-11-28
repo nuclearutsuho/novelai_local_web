@@ -1,8 +1,8 @@
-import { userStorage } from '@/utils/userStorage.mjs';
+import { resolveDownloadSettings } from '../../../../utils/downloadSettings.mjs';
 // ImageSaveUtils.js
 // 图像保存和文件名生成工具类
 
-import { downloadBlobToFile, downloadUrlToFile } from '@/utils/mediaAssets';
+import { downloadBlobToFile, downloadUrlToFile } from '../../../../utils/mediaAssets.js';
 
 export const DOWNLOAD_NAMING_METHODS = [
   { value: 'seed', labelKey: 'settings.naming.seed' },
@@ -133,6 +133,7 @@ export const generateFileName = (image = {}, imageSettings = {}, options = {}) =
     case 'timestamp':
       coreName = Date.now();
       break;
+    case 'localDateTime':
     case 'datetime':
       coreName = formatDate(new Date(), 'yyyy-MM-dd_HH-mm-ss');
       break;
@@ -166,7 +167,7 @@ export const generateFileName = (image = {}, imageSettings = {}, options = {}) =
  *   imageSettings: 图像下载命名设置。
  *
  * Returns:
- *   Promise<boolean>: 保存成功时返回 true，失败时返回 false。
+ *   Promise<boolean>: 已发起浏览器下载时返回 true，失败时返回 false。
  */
 export const autoSaveImage = async (image, imageSettings, isCurrent = () => true) => {
   try {
@@ -176,7 +177,7 @@ export const autoSaveImage = async (image, imageSettings, isCurrent = () => true
     if (image.cachedBlob) {
       await downloadBlobToFile(image.cachedBlob, fileName);
     } else {
-      const saved = await downloadUrlToFile(image.downloadSrc || image.originalSrc || image.src, fileName, { isCurrent });
+      const saved = await downloadUrlToFile(image.downloadSrc || image.originalSrc || image.src, fileName, { isCurrent, isolateBlob: true });
       if (saved === false) return false;
     }
     
@@ -198,10 +199,8 @@ export const autoSaveImage = async (image, imageSettings, isCurrent = () => true
  */
 export const getImageSettings = () => {
   return {
-    autoSaveEnabled: userStorage.getItem('autoSaveEnabled') === 'true',
-    fileNamePrefix: userStorage.getItem('fileNamePrefix') || 'AI_Image',
+    ...resolveDownloadSettings(),
     fileNameSuffix: '',
-    namingMethod: userStorage.getItem('namingMethod') || 'seed',
     randomStringLength: 8,
     includeDateInName: false,
     dateFormat: 'yyyyMMdd_HHmmss'

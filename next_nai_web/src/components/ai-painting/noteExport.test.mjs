@@ -67,7 +67,8 @@ test.afterEach(() => {
   URL.revokeObjectURL = originalRevokeObjectURL;
 });
 
-test('笔记导出使用 UTF-8 JSON Blob 并在下载后回收 object URL', async () => {
+test('笔记导出使用 UTF-8 JSON Blob 并在下载后回收 object URL', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const notes = [{ title: '中文笔记', text_content1: '1girl' }];
 
   await downloadNotesExport({ texts: notes });
@@ -80,7 +81,8 @@ test('笔记导出使用 UTF-8 JSON Blob 并在下载后回收 object URL', asyn
   assert.equal(appendedAnchor.clicked, true);
   assert.equal(appendedAnchor.removed, true);
 
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(revokedUrl, null);
+  t.mock.timers.tick(30_000);
   assert.equal(revokedUrl, 'blob:notes-export-test');
 });
 

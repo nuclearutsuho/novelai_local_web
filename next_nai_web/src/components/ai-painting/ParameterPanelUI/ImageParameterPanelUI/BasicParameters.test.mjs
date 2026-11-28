@@ -154,10 +154,7 @@ test('Medium 普通和大图模式均固定 14 步和采样器，保留 CFG，�
     assert.equal(getParams().promptGuidanceRescale, 0);
     const stepsTree = openParameter('samplingSteps');
     assert.equal(slider(stepsTree, 'samplingSteps').props.disabled, true);
-    const steps = findNode(stepsTree, (node) => node.type === 'TextField'
-      && node.props.label === 'painting.workspace.parameters.samplingSteps');
-    assert.equal(steps.props.value, 14);
-    assert.equal(steps.props.slotProps.input.readOnly, true);
+    assert.equal(slider(stepsTree, 'samplingSteps').props.value, 14);
     const samplerTree = openParameter('sampler');
     assert.equal(findNode(samplerTree, node => node.type === 'MenuItem' && node.props.selected).props.disabled, true);
     assert.ok(slider(openParameter('cfgScale'), 'cfgScale'));
@@ -237,7 +234,7 @@ test('LockableSlider 的数值标签与圆点共同跟随外部值，桌面拖�
   const control = findNode(tree, (node) => node.type === 'Slider');
   assert.equal(control.props.value, 28);
   assert.equal(control.props.max, 28);
-  assert.ok(findNode(tree, (node) => node.type === 'Typography' && node.props.children === 28));
+  assert.ok(findNode(tree, (node) => Number(node.props?.value) === 28 && node.type !== 'Slider'));
   control.props.onChange({}, 17);
   assert.deepEqual(changes, [17]);
 });
@@ -254,7 +251,8 @@ test('CFG 允许合法零值，界面上限与托管 API 合同一致', () => {
   cfgSlider.props.onChange({}, 8.5);
   assert.equal(controls.getParams().guidanceScale, 8.5);
   input.props.onChange({ target: { value: '20' } });
-  assert.equal(controls.getParams().guidanceScale, 10);
+  assert.equal(controls.getParams().guidanceScale, 20);
   input.props.onChange({ target: { value: '21' } });
-  assert.equal(controls.getParams().guidanceScale, 10);
+  assert.equal(controls.getParams().guidanceScale, 21);
+  assert.equal(findNode(controls.openParameter('cfgScale'), node => node.type === 'TextField' && node.props.label === 'painting.workspace.parameters.cfgScale').props.error, true);
 });

@@ -52,7 +52,8 @@ test('本张与本批计算实际发送参考，不计算停用、被覆盖和�
   assert.equal(result.costLabel, '预计 10 Anlas/张 · 本批 20');
   assert.match(result.costHelp, /精准参考 2 项 \+10/);
   assert.equal(describeStudioUsage(snapshot, { ...precise, steps: 29 }).perImage, 31);
-  assert.equal(describeStudioUsage(snapshot, { ...precise, model: 'nai-diffusion-5-full' }).perImage, 0);
+  assert.equal(describeStudioUsage(snapshot, { ...precise, model: 'nai-diffusion-5-full' }).perImage, 10);
+  assert.equal(describeStudioUsage(snapshot, { ...precise, model: 'nai-diffusion-5-full-medium' }).perImage, 0);
   const vibe = { use_v4_vibe: true, reference_image_multiple: Array(6).fill('ref'), images: Array(6).fill('ref') };
   assert.equal(describeStudioUsage(snapshot, { ...params, vibeTransfer: vibe }).perImage, 0);
   assert.equal(describeStudioUsage(snapshot, { ...precise, vibeTransfer: vibe }).perImage, 10);

@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getPromptTagRange, insertPromptTag } from './promptTagCompletion.mjs';
+import { getPromptTagRange, insertPromptTag, isPromptTagQueryReady } from './promptTagCompletion.mjs';
+
+test('中文、全拼、首字母与斜杠别名触发并替换完整词段，保留权重和逗号', () => {
+  for (const [query, tag] of [['长', 'long hair'], ['changfa', 'long hair'], ['smw', 'twintails'], ['/lh', 'long hair'], ['cf', 'long hair']]) {
+    const text = `cat, 1.2::${query}::， smile`;
+    const range = getPromptTagRange(text, text.indexOf(query) + query.length);
+    assert.equal(range.query, query);
+    assert.equal(isPromptTagQueryReady(range.query), true);
+    assert.deepEqual(insertPromptTag(text, range, tag), {
+      text: `cat, 1.2::${tag}::， smile`, cursor: `cat, 1.2::${tag}::， `.length,
+    });
+  }
+  for (const query of ['c', '/', '/l']) assert.equal(isPromptTagQueryReady(query), false);
+});
 
 test('光标在词中间时按前半词查询，选择后替换完整标签', () => {
   const text = '1girl, blue eyes, smile';

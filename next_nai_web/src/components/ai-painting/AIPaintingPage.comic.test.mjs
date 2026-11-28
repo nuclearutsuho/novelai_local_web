@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { estimateNovelAIGenerationCost } from './utils/novelAICost.mjs';
 import { getPanelResolutionParameters } from './utils/parameterMapping.js';
 import { isNovelAIV4OrAboveModel as isV4Model } from './utils/modelUtils.js';
+import { getDirectorReferenceCount, resolveWorkspaceReferences, restoreRequestReferenceImages } from './utils/novelAIReferenceParams.mjs';
 import { panelBounds } from './ComicWorkspace/comicDocument.mjs';
 
 const source = readFileSync(new URL('./AIPaintingPage.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -44,7 +45,7 @@ function generationScenario({ count = 1, fail = false, saveError = null, cancel 
   const context = {
     currentStorageScope: () => '',
     pageActiveRef: { current: true },
-    getImageSettings: () => ({ autoSaveEnabled: false }),
+    makeAutoDownload: () => () => {},
     imageToolBusyRef: { current: false }, comicTargetRef, comicFlightRef, comicAIFlightRef: { current: aiBusy },
     isGenerating: false, isMobile: false, mobileDrawerOpen: false,
     leftPanelMode: 'comic', generationParams: params,
@@ -155,9 +156,9 @@ test('全部分镜预估使用当前编辑、各自暂存和未暂存框形，�
   const costStart = source.indexOf('  const calculateGenerationCost = useCallback(');
   const implementation = source.slice(costStart, source.indexOf('  // 获取按钮状态的函数', costStart));
   const params = { model: 'nai-diffusion-4-5-full', width: 1024, height: 1024, steps: 28, batchSize: 8 };
-  const liveAccountSnapshot = { subscription: { active: false } };
-  const context = { useCallback: (fn) => fn, estimateNovelAIGenerationCost, isV4Model, panelBounds, getPanelResolutionParameters,
-    liveAccountSnapshot, generationParams: params, comicTargetRef: { current: { panelId: 'selected' } }, imageToImageCostParameters: null };
+  const liveAccountSnapshot = { subscription: { active: false, tier: 3 } };
+  const context = { useCallback: (fn) => fn, estimateNovelAIGenerationCost, isV4Model, isNovelAIV5Model: model => model.startsWith('nai-diffusion-5-'), panelBounds, getPanelResolutionParameters,
+    liveAccountSnapshot, quoteParams: params, getDirectorReferenceCount, resolveWorkspaceReferences, restoreRequestReferenceImages, comicTargetRef: { current: { panelId: 'selected' } }, imageToImageCostParameters: null };
   const estimate = runInNewContext(`${implementation}\ngetComicBatchCost`, context);
   const savedState = { params: { ...params, model: 'nai-diffusion-5-full', strength: 0.5, use_upscale_credits: true }, imagePreview: 'data:image/png;base64,synthetic' };
   const page = { layers: [{ id: 'visible', visible: true, locked: false }, { id: 'locked', visible: true, locked: true }, { id: 'hidden', visible: false }], panels: [

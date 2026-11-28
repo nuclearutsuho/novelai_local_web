@@ -1,3 +1,5 @@
+import { fetchUrlAsBlob } from '../../../../utils/mediaAssets.js';
+
 const createCanvas = (width, height) => {
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(width));
@@ -505,3 +507,46 @@ export const dataUrlToBlob = async (dataUrl) => {
   const response = await fetch(dataUrl);
   return response.blob();
 };
+
+/**
+ * 从羽化或裁切前的原图读取可嵌入合成结果的生成元数据。
+ * @param {object} source 原图地址及可用的缓存 Blob。
+ * @param {HTMLImageElement|HTMLCanvasElement} image 原始尺寸的已解码图像。
+ * @returns {Promise<Uint8Array[]>} PNG 文本块，包含可读的 NovelAI 隐写参数。
+ */
+export async function readInpaintMetadata(source, image) {
+  let blob;
+  try {
+    blob = source.cachedBlob || await fetchUrlAsBlob(source.src);
+  } catch {
+    // 历史中的跨域图片可能仍可显示，但原始文件不允许浏览器读取。
+    return [];
+  }
+  const [{ encodePngTextChunk, readScrambleMetadata }, { NOVELAI_STEALTH_KEYWORD, readStealthMetadata }] = await Promise.all([
+    import('../ImageTools/scrambleMetadata.js'),
+    import('../ImageTools/ImageMetadataExtractor.js'),
+  ]);
+  const { chunks, keywords, isPng } = await readScrambleMetadata(blob);
+  if (isPng && !keywords.has(NOVELAI_STEALTH_KEYWORD)) {
+    const canvas = image.getContext ? image : createCanvas(image.width, image.height);
+    const context = canvas.getContext('2d');
+    if (canvas !== image) context.drawImage(image, 0, 0);
+    const stealth = readStealthMetadata(context.getImageData(0, 0, canvas.width, canvas.height));
+    if (stealth) chunks.push(encodePngTextChunk(NOVELAI_STEALTH_KEYWORD, JSON.stringify(stealth)));
+  }
+  return chunks;
+}
+
+// 只在用户导出时读取元数据，不改变生成、贴回或结果领取顺序。
+export async function getInpaintExportBlob(exportResult, source, decodedImage) {
+  const blob = await dataUrlToBlob(exportResult.dataUrl);
+  if (!source?.src || !decodedImage) return blob;
+  try {
+    const metadata = await readInpaintMetadata(source, decodedImage);
+    if (!metadata.length) return blob;
+    const { appendPngTextChunks } = await import('../ImageTools/scrambleMetadata.js');
+    return appendPngTextChunks(blob, metadata);
+  } catch {
+    return blob;
+  }
+}

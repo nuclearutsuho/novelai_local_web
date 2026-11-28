@@ -1,3 +1,5 @@
+import pytest
+
 from conftest import ORIGIN, PNG_BASE64, login, png_base64
 
 
@@ -285,3 +287,72 @@ def test_successful_image_is_returned_when_snapshot_refresh_loses_authorization(
     assert response.get_json()["images"]
     assert response.get_json()["account_snapshot"]["stale"] is True
     assert client.get("/api/session").get_json() == {"authenticated": False}
+
+
+def v5_reference_body(model, *, count=6, img2img=False):
+    types = ("character", "style", "character&style", "costume", "character_mainoutfit", "character&style_anyoutfit")
+    images = (png_base64(1024, 1024), png_base64(832, 1216))
+    body = generation_body("v5-precise", 0)
+    body.update({
+        "model": model,
+        "director_reference_images_cached": [{"data": images[i % 2], "cache_secret_key": "synthetic"} for i in range(count)],
+        "director_reference_descriptions": [
+            {"caption": {"base_caption": types[i % 6], "char_captions": []}, "legacy_uc": False}
+            for i in range(count)
+        ],
+        "director_reference_strength_values": [i % 6 for i in range(count)],
+        "director_reference_secondary_strength_values": [0] * count,
+        "director_reference_information_extracted": [1] * count,
+    })
+    if img2img:
+        body.update(action=True, image=PNG_BASE64, strength=0.7)
+    return body
+
+
+@pytest.mark.parametrize("model", ["nai-diffusion-5-full", "nai-diffusion-5-curated"])
+@pytest.mark.parametrize("img2img", [False, True])
+def test_direct_v5_precise_reference_arrays_survive_normalization(client, fake_client, model, img2img):
+    body = v5_reference_body(model, count=12, img2img=img2img)
+    body["steps"] = 28
+    images = [image["data"] for image in body["director_reference_images_cached"]]
+    if img2img:
+        del body["director_reference_images_cached"]
+        body["director_reference_images"] = images
+    result = post_generate(client, login(client), body)
+    assert result.status_code == 200, result.get_json()
+    request = next(item[2] for item in reversed(fake_client.calls) if item[0] == "generate")
+    assert request["model"] == model
+    assert request["parameters"]["steps"] == 28
+    assert request["action"] == ("img2img" if img2img else "generate")
+    native = request["parameters"]
+    assert native["director_reference_images"] == images
+    assert "director_reference_images_cached" not in native
+    for field in ("descriptions", "strength_values", "secondary_strength_values", "information_extracted"):
+        name = f"director_reference_{field}"
+        assert native[name] == body[name]
+
+
+@pytest.mark.parametrize("updates,code", [
+    ({"model": "nai-diffusion-5-full-medium"}, "NOVELAI_REFERENCE_HIGH_EFFORT_REQUIRED"),
+    ({"action": True, "image": PNG_BASE64, "mask": PNG_BASE64}, "NOVELAI_INPAINT_REFERENCE_NOT_SUPPORTED"),
+    ({"reference_image_multiple": [PNG_BASE64]}, "NOVELAI_REFERENCE_VIBE_CONFLICT"),
+    ({"director_reference_strength_values": [5.1]}, "NOVELAI_REQUEST_FORMAT_INVALID"),
+    ({"director_reference_strength_values": [-0.1]}, "NOVELAI_REQUEST_FORMAT_INVALID"),
+    ({"director_reference_secondary_strength_values": [0.1]}, "NOVELAI_REQUEST_FORMAT_INVALID"),
+    ({"director_reference_information_extracted": [0]}, "NOVELAI_REQUEST_FORMAT_INVALID"),
+    ({"director_reference_strength_values": []}, "NOVELAI_REQUEST_FORMAT_INVALID"),
+    ({"director_reference_descriptions": [{"caption": {"base_caption": "unknown", "char_captions": []}, "legacy_uc": False}]},
+     "NOVELAI_REQUEST_FORMAT_INVALID"),
+])
+def test_direct_v5_invalid_references_never_reach_upstream(client, fake_client, updates, code):
+    result = post_generate(client, login(client), {**v5_reference_body("nai-diffusion-5-full", count=1), **updates})
+    assert result.status_code == 400, result.get_json()
+    assert result.get_json().get("code") == code
+    assert not any(item[0] == "generate" for item in fake_client.calls)
+
+
+def test_direct_v5_thirteen_precise_references_are_rejected(client, fake_client):
+    result = post_generate(client, login(client), v5_reference_body("nai-diffusion-5-full", count=13))
+    assert result.status_code == 400
+    assert result.get_json().get("code") == "NOVELAI_REFERENCE_LIMIT_EXCEEDED"
+    assert not any(item[0] == "generate" for item in fake_client.calls)

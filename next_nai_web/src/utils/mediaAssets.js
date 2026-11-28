@@ -104,6 +104,8 @@ const triggerBrowserDownload = (url, fileName) => {
   document.body.removeChild(anchor);
 };
 
+export const DOWNLOAD_URL_LIFETIME_MS = 30_000;
+
 export const downloadBlobToFile = async (blob, fileName) => {
   if (!blob) {
     throw createMediaAssetError(MEDIA_ASSET_ERROR_CODES.CONTENT_REQUIRED);
@@ -118,22 +120,24 @@ export const downloadBlobToFile = async (blob, fileName) => {
   try {
     triggerBrowserDownload(objectUrl, fileName);
   } finally {
-    setTimeout(() => revokeObjectUrl(objectUrl), 0);
+    // 给浏览器下载管理器留出接管 Blob 的时间。
+    setTimeout(() => revokeObjectUrl(objectUrl), DOWNLOAD_URL_LIFETIME_MS);
   }
 };
 
-export const downloadUrlToFile = async (url, fileName, { isCurrent = () => true } = {}) => {
+export const downloadUrlToFile = async (url, fileName, { isCurrent = () => true, isolateBlob = false } = {}) => {
   if (!isCurrent()) return false;
   if (!url) {
     throw createMediaAssetError(MEDIA_ASSET_ERROR_CODES.URL_REQUIRED);
   }
 
-  if (isObjectUrl(url) || url.startsWith('data:')) {
+  if (!isolateBlob && (isObjectUrl(url) || url.startsWith('data:'))) {
     triggerBrowserDownload(url, fileName);
-    return;
+    return true;
   }
 
   const blob = await fetchUrlAsBlob(url);
   if (!isCurrent()) return false;
   await downloadBlobToFile(blob, fileName);
+  return true;
 };

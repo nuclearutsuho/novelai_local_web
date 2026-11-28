@@ -95,7 +95,7 @@ ALL_MODELS = V4_PROMPT_MODELS | {
 DIRECTOR_REFERENCE_MODELS = {
     "nai-diffusion-4-5-full",
     "nai-diffusion-4-5-curated",
-}
+} | (V5_MODELS - V5_MEDIUM_MODELS)
 DIRECTOR_REFERENCE_ALLOWED_RESOLUTIONS = frozenset({
     (1024, 1536),
     (1536, 1024),
@@ -146,10 +146,10 @@ def validate_v5_request_capabilities(model_name, values, official_format=False):
         official_format: values 是否采用官方 generate-image 请求结构。
 
     Returns:
-        None: 请求未携带角色参考或 Vibe 参数时返回。
+        None: 请求组合有效时返回。
 
     Raises:
-        ExposableError: V5 模型 ID 无效，或请求启用了角色参考、Vibe。
+        ExposableError: V5 模型 ID 无效，或使用了不支持的参考图组合。
     """
     if not str(model_name or "").startswith("nai-diffusion-5-"):
         return
@@ -175,11 +175,15 @@ def validate_v5_request_capabilities(model_name, values, official_format=False):
         for field_name in V5_VIBE_PARAM_KEYS
     )
 
-    if has_director_reference or has_vibe:
-        raise ExposableError(
-            "V5 models do not currently support Director reference or Vibe.",
-            code="MODEL_CAPABILITY_NOT_SUPPORTED",
-        )
+    inpaint = model_name in V5_INPAINTING_MODELS or bool(parameters.get("mask")) or values.get("action") == "infill"
+    if has_director_reference and has_vibe:
+        raise ExposableError("Precise reference and Vibe cannot be combined.", code="NOVELAI_REFERENCE_VIBE_CONFLICT")
+    if has_director_reference and inpaint:
+        raise ExposableError("V5 inpainting does not support precise reference.", code="NOVELAI_INPAINT_REFERENCE_NOT_SUPPORTED")
+    if has_director_reference and model_name in V5_MEDIUM_MODELS:
+        raise ExposableError("V5 precise reference requires High effort.", code="NOVELAI_REFERENCE_HIGH_EFFORT_REQUIRED")
+    if has_vibe:
+        raise ExposableError("V5 models do not support Vibe.", code="MODEL_CAPABILITY_NOT_SUPPORTED")
 
 
 def normalize_v5_request(request_data):
@@ -266,7 +270,6 @@ def normalize_v5_request(request_data):
         "skip_cfg_above_sigma",
         "ucPreset",
         "use_new_shared_trial",
-        *DIRECTOR_REFERENCE_PARAM_KEYS,
         *V5_VIBE_PARAM_KEYS,
     ):
         parameters.pop(field_name, None)
@@ -347,7 +350,7 @@ def filter_director_reference_fields(model_name, values):
         values: 包含生成参数的原始映射。
 
     Returns:
-        dict: 浅拷贝后的安全参数；4.5 模型保留角色参考字段，其它模型全部剥离。
+        dict: 保留支持精确参考的模型的参数，清理其他模型的旧缓存。
     """
     filtered_values = dict(values or {})
     if is_director_reference_model(model_name):
@@ -359,12 +362,13 @@ def filter_director_reference_fields(model_name, values):
     return filtered_values
 
 
-def validate_director_reference_images(images):
+def validate_director_reference_images(images, model_name=None):
     """
-    校验角色参考请求中的每张 Base64 图像及其固定分辨率。
+    校验精确参考图像的 Base64 内容和当前模型接收的分辨率。
 
     Args:
         images: director_reference_images_cached 数组，每项必须携带 data 图像内容。
+        model_name: 当前生成模型 ID，省略时使用 V4.5 固定尺寸。
 
     Returns:
         None: 所有图像均可解码且分辨率符合前端生成规格时正常返回。
@@ -403,7 +407,16 @@ def validate_director_reference_images(images):
                 f"Director reference image {index} must be a valid Base64 image."
             ) from None
 
-        if resolution not in DIRECTOR_REFERENCE_ALLOWED_RESOLUTIONS:
+        if model_name in V5_MODELS:
+            # V5 的长边按 64 分档，短边在 1024² 像素预算内向下取 64 的倍数。
+            short_side, long_side = sorted(resolution)
+            if not (1024 <= long_side <= 4096 and long_side % 64 == 0
+                    and short_side == (1024 ** 2 // long_side // 64) * 64):
+                raise ExposableError(
+                    f"Director reference image {index} must use a V5 precise reference resolution bucket.",
+                    code="NOVELAI_REQUEST_FORMAT_INVALID",
+                )
+        elif resolution not in DIRECTOR_REFERENCE_ALLOWED_RESOLUTIONS:
             raise ExposableError(
                 f"Director reference image {index} must have resolution "
                 "1024x1536, 1536x1024, or 1472x1472."
@@ -496,6 +509,52 @@ def _is_allowed_resolution(width, height, max_product, max_dimension, step=64):
     )
 
 
+def build_director_reference_parameters(data, model_name):
+    """校验逐图参数，并为直连和 Studio 原生请求生成同一组数组。"""
+    images = data.get("director_reference_images_cached", [])
+    if not images and isinstance(data.get("director_reference_images"), list):
+        images = [{"data": value} for value in data["director_reference_images"]]
+    code = "NOVELAI_REQUEST_FORMAT_INVALID"
+    if not isinstance(images, list) or not 1 <= len(images) <= 12:
+        raise ExposableError("Expected 1–12 precise reference images.", code="NOVELAI_REFERENCE_LIMIT_EXCEEDED")
+    validate_director_reference_images(images, model_name)
+    v5 = model_name in V5_MODELS
+    types = ("character", "style", "character&style")
+    if v5:
+        types += ("costume", "character_mainoutfit", "character&style_anyoutfit")
+    result = {"director_reference_images": [item["data"] for item in images]}
+    descriptions = data.get("director_reference_descriptions")
+    # V4.5 旧调用可能省略数组；规范化默认值以便 Studio 原生入口照常接收。
+    if not v5 and descriptions in (None, []):
+        descriptions = [{"caption": {"base_caption": "character", "char_captions": []}, "legacy_uc": False}] * len(images)
+    if not isinstance(descriptions, list) or len(descriptions) != len(images):
+        raise ExposableError("Precise reference descriptions must match the image count.", code=code)
+    normalized_descriptions = []
+    for description in descriptions:
+        if not v5 and isinstance(description, dict) and isinstance(description.get("caption"), str):
+            description = {"caption": {"base_caption": description["caption"], "char_captions": []}, "legacy_uc": False}
+        caption = description.get("caption") if isinstance(description, dict) else None
+        if (not isinstance(caption, dict) or set(description) != {"caption", "legacy_uc"}
+                or description["legacy_uc"] is not False or set(caption) != {"base_caption", "char_captions"}
+                or caption["base_caption"] not in types or caption["char_captions"] != []):
+            raise ExposableError("Invalid precise reference description.", code=code)
+        normalized_descriptions.append(description)
+    result["director_reference_descriptions"] = normalized_descriptions
+    for field, minimum, maximum, default in (
+        ("director_reference_strength_values", 0, 5 if v5 else 1, 0.6),
+        ("director_reference_secondary_strength_values", 0, 0 if v5 else 1, 0),
+        ("director_reference_information_extracted", 1, 1, 1),
+    ):
+        values = data.get(field)
+        if not v5 and values in (None, []):
+            values = [default] * len(images)
+        if (not isinstance(values, list) or len(values) != len(images)
+                or any(type(value) not in (int, float) or not minimum <= value <= maximum for value in values)):
+            raise ExposableError(f"{field} must match image count with values in {minimum}–{maximum}.", code=code)
+        result[field] = values
+    return result
+
+
 def build_novelai_payload(
     data,
     current_user,
@@ -529,6 +588,9 @@ def build_novelai_payload(
             code="MODEL_NOT_SUPPORTED",
         )
     validate_v5_request_capabilities(model_name, data)
+    if is_director_reference_model(model_name) and any(data.get(key) for key in DIRECTOR_REFERENCE_PARAM_KEYS):
+        if any(data.get(key) for key in V5_VIBE_PARAM_KEYS):
+            raise ExposableError("Precise reference and Vibe cannot be combined.", code="NOVELAI_REFERENCE_VIBE_CONFLICT")
     data = filter_director_reference_fields(model_name, data)
     if model_name in V5_MODELS:
         for field_name, default_value in V5_TEXT_TO_IMAGE_DEFAULTS.items():
@@ -558,7 +620,7 @@ def build_novelai_payload(
     else:
         max_resolution_product = 1048576
         max_dimension = 2048
-        max_steps = 23 if model_name in V5_MODELS else 28
+        max_steps = 28
 
     current_resolution = (data.get("width"), data.get("height"))
     if not _is_allowed_resolution(
@@ -587,7 +649,10 @@ def build_novelai_payload(
         data["steps"] = studio_steps
     else:
         data["steps"] = min(data.get("steps", 28), max_steps)
-    data["scale"] = min(data.get("scale", 10.0), 10.0)
+    guidance_scale = data.get("scale", 10.0)
+    if type(guidance_scale) not in (int, float) or not 0 <= guidance_scale <= 10:
+        raise ExposableError("CFG scale must be between 0 and 10.", code="NOVELAI_GUIDANCE_SCALE_INVALID")
+    data["scale"] = guidance_scale
     is_sm = data.get("sm", False)
     is_sm_dyn = data.get("sm_dyn", False)
 
@@ -766,18 +831,8 @@ def build_novelai_payload(
             payload["data"]["parameters"]["reference_information_extracted_multiple"] = data.get("reference_information_extracted_multiple", [])
             payload["data"]["parameters"]["reference_strength_multiple"] = data.get("reference_strength_multiple", [])
 
-    if data.get("director_reference_images_cached"):
-        max_items = 12
-        director_references = data.get("director_reference_images_cached", [])[:max_items]
-        validate_director_reference_images(director_references)
-        payload["data"]["parameters"].update({
-            # 本地版没有服务端 cache_secret_key；官方只接收纯 Base64 string[]。
-            "director_reference_images": [reference["data"] for reference in director_references],
-            "director_reference_descriptions": data.get("director_reference_descriptions", [])[:max_items],
-            "director_reference_strength_values": data.get("director_reference_strength_values", [])[:max_items],
-            "director_reference_secondary_strength_values": data.get("director_reference_secondary_strength_values", [])[:max_items],
-            "director_reference_information_extracted": data.get("director_reference_information_extracted", [])[:max_items],
-        })
+    if any(data.get(field) for field in DIRECTOR_REFERENCE_PARAM_KEYS):
+        payload["data"]["parameters"].update(build_director_reference_parameters(data, model_name))
 
     if decrisp:
         payload["data"]["parameters"]["dynamic_thresholding"] = True

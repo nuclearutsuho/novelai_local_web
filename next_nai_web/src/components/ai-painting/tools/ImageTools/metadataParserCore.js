@@ -9,6 +9,10 @@ const NAI_JSON_KEYS = new Set([
   'sampler',
   'noise_schedule',
   'cfg_rescale',
+  'variety',
+  'skip_cfg_above_sigma',
+  'decrisp',
+  'dynamic_thresholding',
   'v4_prompt',
   'v4_negative_prompt',
 ]);
@@ -40,9 +44,10 @@ const looksLikeNovelAIJson = (value) => {
  * 安全解析 JSON 字符串。
  *
  * @param {unknown} value 可能是 JSON 字符串的值。
+ * @param {boolean} allowArrays 是否允许返回数组。
  * @returns {object|null} 解析成功返回对象，否则返回 null。
  */
-const tryParseJsonObject = (value) => {
+const tryParseJsonObject = (value, allowArrays = false) => {
   if (typeof value !== 'string') {
     return null;
   }
@@ -54,7 +59,7 @@ const tryParseJsonObject = (value) => {
 
   try {
     const parsed = JSON.parse(trimmed);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    return parsed && typeof parsed === 'object' && (allowArrays || !Array.isArray(parsed)) ? parsed : null;
   } catch (_error) {
     return null;
   }
@@ -254,14 +259,29 @@ const parseNovelAIMetadata = (jsonData) => {
   if (source.seed !== undefined && source.seed !== null && source.seed !== '') {
     parameters.seed = source.seed;
   }
+  const model = source.model ?? source.Source ?? source.__outerMetadata?.Source;
+  if (model) parameters.model = String(model);
   if (source.sampler !== undefined) parameters.sampler = source.sampler;
   if (source.noise_schedule !== undefined) parameters.noiseSchedule = source.noise_schedule;
   if (source.noiseSchedule !== undefined) parameters.noiseSchedule = source.noiseSchedule;
 
-  const smea = source.sm !== undefined ? toBoolean(source.sm) : toBoolean(source.smea);
-  const dyn = source.sm_dyn !== undefined ? toBoolean(source.sm_dyn) : toBoolean(source.dyn);
-  if (smea !== undefined) parameters.smea = smea;
-  if (dyn !== undefined) parameters.dyn = dyn;
+  const varietyThreshold = toFiniteNumber(source.skip_cfg_above_sigma);
+  const booleanParams = {
+    smea: source.sm !== undefined ? toBoolean(source.sm) : toBoolean(source.smea),
+    dyn: source.sm_dyn !== undefined ? toBoolean(source.sm_dyn) : toBoolean(source.dyn),
+    variety: toBoolean(source.variety) ?? (varietyThreshold === undefined ? undefined : varietyThreshold > 0),
+    decrisp: toBoolean(source.decrisp) ?? toBoolean(source.dynamic_thresholding),
+    legacy: toBoolean(source.legacy),
+    legacy_uc: toBoolean(source.legacy_uc) ?? toBoolean(source.v4_negative_prompt?.legacy_uc),
+    legacy_v3_extend: toBoolean(source.legacy_v3_extend),
+    prefer_brownian: toBoolean(source.prefer_brownian),
+    deliberate_euler_ancestral_bug: toBoolean(source.deliberate_euler_ancestral_bug),
+  };
+  // 官方图片用 null 表示关闭多样性，缺少字段时则保留当前设置。
+  if (booleanParams.variety === undefined && source.skip_cfg_above_sigma === null) booleanParams.variety = false;
+  for (const [key, value] of Object.entries(booleanParams)) {
+    if (value !== undefined) parameters[key] = value;
+  }
 
   const characterTabs = buildCharacterTabs(positiveCaption, negativeCaption);
   if (characterTabs.length > 0) {
@@ -316,8 +336,9 @@ const scoreMetadata = (metadata) => {
       score += 4;
     }
   });
-  if (metadata.smea !== undefined) score += 2;
-  if (metadata.dyn !== undefined) score += 2;
+  for (const key of ['smea', 'dyn', 'variety', 'decrisp']) {
+    if (metadata[key] !== undefined) score += 2;
+  }
   if (Array.isArray(metadata.characterTabs) && metadata.characterTabs.length > 0) {
     score += 8 + metadata.characterTabs.length;
   }
@@ -359,6 +380,7 @@ const parseMetadataCandidates = (candidates) => {
   let best = null;
 
   candidates.forEach((candidate, index) => {
+    if (['Source', 'Software'].includes(candidate.keyword)) return;
     const parsed = parseMetadataCandidate(candidate);
     const metadataScore = scoreMetadata(parsed);
     if (!parsed || metadataScore === 0) {
@@ -374,13 +396,41 @@ const parseMetadataCandidates = (candidates) => {
     }
   });
 
-  return best?.parsed || null;
+  if (!best) return null;
+  const modelSource = candidates.find(candidate => candidate.keyword === 'Source');
+  if (!best.parsed.model && modelSource) best.parsed.model = normalizeExifText(modelSource.text ?? modelSource.value);
+  return best.parsed;
+};
+
+/**
+ * 按原字段名读取元数据，编辑时保留自定义文本而不映射为生成参数。
+ * @param {Array<object>} candidates 图库图片解析器读取的元数据候选。
+ * @returns {object} 可编辑的 PNG 文本字段。
+ */
+const parseMetadataDocument = (candidates) => {
+  const fields = new Map();
+  for (const { keyword, text, value, source } of candidates) {
+    const field = text ?? value;
+    if (source === 'stealth_pngcomp' || source === 'png:NovelAI Stealth') {
+      const stealth = value ?? tryParseJsonObject(text);
+      // 隐写数据可能包含完整的 PNG 字段，也可能只有一组生成参数。
+      const original = stealth && Object.hasOwn(stealth, 'Comment') ? stealth : { Comment: stealth ?? field };
+      for (const [name, entry] of Object.entries(original)) {
+        if (!fields.has(name)) fields.set(name, entry);
+      }
+    } else if (!fields.has(keyword) || source.startsWith('png:')) {
+      fields.set(keyword, field);
+    }
+  }
+  return Object.fromEntries(fields);
 };
 
 module.exports = {
+  tryParseJsonObject,
   normalizeExifText,
   parseMetadataCandidate,
   parseMetadataCandidates,
+  parseMetadataDocument,
   parseNovelAIMetadata,
   scoreMetadata,
 };

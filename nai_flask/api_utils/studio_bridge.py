@@ -368,7 +368,7 @@ def install_studio_bridge(app, *, transport=None):
         request_id = body.get("request_id", "")
         if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", request_id):
             raise BridgeError("STUDIO_TASK_INVALID")
-        # 保留原版参数构造和图片校验。额度/账号权限由 Studio 权威复核。
+        # 与独立模式共用图片校验及原生参考数组构造；额度和账号权限由 Studio 复核。
         task_count = body.get("task_count", 1)
         is_plan = request.path.endswith("/plans")
         if type(task_count) is not int or not 1 <= task_count <= (64 if is_plan else 16):

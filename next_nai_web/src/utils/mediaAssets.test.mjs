@@ -30,3 +30,26 @@ test('未指定自动保存守卫时保留原手动下载行为', async () => {
     else delete globalThis.document;
   }
 });
+
+test('Blob URL 在浏览器点击后保留 30 秒，再释放且只释放一次', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.window = {};
+  const events = [];
+  t.mock.method(URL, 'createObjectURL', () => 'blob:download-test');
+  t.mock.method(URL, 'revokeObjectURL', url => events.push(url));
+  globalThis.document = {
+    createElement: () => ({ click() { events.push(this.download); } }),
+    body: { appendChild() {}, removeChild() {} },
+  };
+  try {
+    const { downloadBlobToFile } = await import('./mediaAssets.js');
+    await downloadBlobToFile(new Blob(['image']), 'image.png');
+    t.mock.timers.tick(29_999);
+    assert.deepEqual(events, ['image.png']);
+    t.mock.timers.tick(1);
+    assert.deepEqual(events, ['image.png', 'blob:download-test']);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+  }
+});

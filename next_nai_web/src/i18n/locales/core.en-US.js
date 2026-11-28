@@ -279,6 +279,8 @@ const messages = {
     "transitionSpeed": "Transition speed: {speed}ms",
     "imageSettings": "Image settings",
     "downloadImage": "Image saving",
+    "autoSaveEnabled": "Automatically download generated images",
+    "browserDownloadHelp": "Files go to your browser’s downloads folder. For batches, you may need to allow multiple downloads.",
     "downloadSharedRule": "Saved images and manual downloads use these filename rules.",
     "autoDownload": "Automatically download in browser",
     "autoDownloadHint": "Download new results through your browser. Can be enabled together with gallery saving. Your browser controls the save location and may require permission for multiple downloads in a batch. Save settings after changing this switch.",
@@ -309,7 +311,7 @@ const messages = {
       },
       "gallery": {
         "title": "Gallery & saving",
-        "description": "Manage the local output folder, inspiration sources, and filenames."
+        "description": "Choose an inspiration source and set download and filename preferences."
       }
     },
     "colorSchemes": "Color schemes",

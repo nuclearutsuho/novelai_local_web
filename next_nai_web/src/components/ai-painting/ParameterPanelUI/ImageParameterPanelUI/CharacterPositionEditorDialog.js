@@ -212,7 +212,7 @@ const CharacterPositionEditorDialog = ({
               component={gridMode ? 'div' : 'button'}
               type={gridMode ? undefined : 'button'}
               role={gridMode ? 'group' : undefined}
-              onClick={gridMode ? undefined : handleCanvasClick}
+              data-tour="positionCanvas" onClick={gridMode ? undefined : handleCanvasClick}
               aria-label={t('painting.workspace.parameters.positionCanvasLabel')}
               sx={{
                 position: 'relative',
@@ -342,7 +342,7 @@ const CharacterPositionEditorDialog = ({
       </DialogContent>
 
       <DialogActions sx={{ px: { xs: 1.5, sm: 2.5 }, py: 1.25 }}>
-        <Button variant="contained" onClick={onClose} startIcon={<GridOnIcon />}>
+        <Button variant="contained" data-tour="dialogClose" onClick={onClose} startIcon={<GridOnIcon />}>
           {t('painting.workspace.parameters.finishPositionEditing')}
         </Button>
       </DialogActions>

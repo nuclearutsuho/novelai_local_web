@@ -1,17 +1,18 @@
-import { userStorage } from '@/utils/userStorage.mjs';
+import { userStorage } from '../../../utils/userStorage.mjs';
+import { getPromptCommentRanges } from './promptCommentRanges.mjs';
+
 export { weightUpText, weightDownText } from './promptWeights.mjs';
 
 /**
- * Comment out the selected text
- * @param {string} text - The full text
- * @param {number} start - Selection start position
- * @param {number} end - Selection end position
- * @returns {Object} - Updated text and new cursor position
+ * 将选区涉及的完整标签注释起来，保留之前已经注释的范围。
+ * @param {string} text 编辑器原始提示词。
+ * @param {number} start 选区起点。
+ * @param {number} end 选区终点。
+ * @returns {{text: string, start: number, end: number}} 更新后的文本与选区。
  */
 export const commentText = (text, start, end) => {
   if (start === end) return { text, start, end };
-  
-  const selectedText = text.substring(start, end);
+
   let termStart = start;
   while (termStart > 0 && text[termStart - 1] !== ',' && text[termStart - 1] !== '\n') {
     termStart--;
@@ -20,57 +21,93 @@ export const commentText = (text, start, end) => {
   while (termEnd < text.length && text[termEnd] !== ',' && text[termEnd] !== '\n') {
     termEnd++;
   }
-  const completeTerms = text.substring(termStart, termEnd);
-  const commentedTerms = `/*${completeTerms}*/`;
-  const newText = text.substring(0, termStart) + commentedTerms + text.substring(termEnd);
-  
+
+  // 分隔符可能在已有注释内部，扩到整块可以让取消注释恢复原样。
+  for (const range of getPromptCommentRanges(text)) {
+    if (range.start >= termEnd || range.end <= termStart) continue;
+    if (range.start <= termStart && range.end >= termEnd) {
+      return { text, start: range.start, end: range.end };
+    }
+    termStart = Math.min(termStart, range.start);
+    termEnd = Math.max(termEnd, range.end);
+  }
+
+  const commentedTerms = '/*' + text.slice(termStart, termEnd) + '*/';
   return {
-    text: newText,
+    text: text.slice(0, termStart) + commentedTerms + text.slice(termEnd),
     start: termStart,
-    end: termStart + commentedTerms.length
+    end: termStart + commentedTerms.length,
   };
 };
 
 /**
- * Remove comments from the selected text
- * @param {string} text - The full text
- * @param {number} start - Selection start position
- * @param {number} end - Selection end position
- * @returns {Object} - Updated text and new cursor position
+ * 移除选区内完整注释块的外层标记，保留原先独立注释的内层文字。
+ * @param {string} text 编辑器原始提示词。
+ * @param {number} start 选区起点。
+ * @param {number} end 选区终点。
+ * @returns {{text: string, start: number, end: number}} 更新后的文本与选区。
  */
 export const uncommentText = (text, start, end) => {
   if (start === end) return { text, start, end };
-  
-  const selectedText = text.substring(start, end);
-  const commentStartIndex = selectedText.indexOf('/*');
-  const commentEndIndex = selectedText.lastIndexOf('*/');
-  
-  if (commentStartIndex === -1 || commentEndIndex === -1) {
-    return { text, start, end };
+
+  let updated = text;
+  let removed = 0;
+  for (const range of getPromptCommentRanges(text).reverse()) {
+    if (range.start < start || range.end > end) continue;
+    updated = updated.slice(0, range.start) + updated.slice(range.start + 2, range.end - 2) + updated.slice(range.end);
+    removed += 4;
   }
-  
-  const commentedContent = selectedText.substring(commentStartIndex + 2, commentEndIndex);
-  const newSelectedText = selectedText.substring(0, commentStartIndex) + 
-                           commentedContent + 
-                           selectedText.substring(commentEndIndex + 2);
-  const newText = text.substring(0, start) + newSelectedText + text.substring(end);
-  
-  return {
-    text: newText,
-    start,
-    end: start + newSelectedText.length
-  };
+  return { text: updated, start, end: end - removed };
 };
 
+/**
+ * 在提示词选区切换注释。注释中的部分选区解除整块注释，混有有效词条时沿用整词注释。
+ * @param {string} text 当前编辑内容。
+ * @param {number} start 选区起点。
+ * @param {number} end 选区终点。
+ * @returns {{text: string, start: number, end: number}} 新内容和选区。
+ */
+export function togglePromptComment(text, start, end) {
+  if (start === end) return { text, start, end };
+  const selected = getPromptCommentRanges(text).filter((range) => range.start < end && range.end > start);
+  let offset = start;
+  const onlyComments = selected.length && selected.every((range) => {
+    const gap = text.slice(offset, Math.max(offset, range.start));
+    offset = range.end;
+    return !/[^,\s]/u.test(gap);
+  }) && !/[^,\s]/u.test(text.slice(Math.min(offset, end), end));
+  return onlyComments
+    ? uncommentText(text, Math.min(start, selected[0].start), Math.max(end, selected.at(-1).end))
+    : commentText(text, start, end);
+}
+
+/**
+ * 处理编辑器自己的 Ctrl+/，只在有选区且实际改动文本时拦截浏览器事件。
+ * @param {object} event 输入框键盘事件。
+ * @param {Function} commit 提交文本并恢复选区的编辑器回调。
+ * @returns {boolean} 是否处理了快捷键。
+ */
+export function handlePromptCommentKey(event, commit) {
+  const input = event.currentTarget;
+  if (event.defaultPrevented || event.nativeEvent?.isComposing || event.keyCode === 229 || input.readOnly
+      || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.key !== '/') return false;
+  const result = togglePromptComment(input.value, input.selectionStart, input.selectionEnd);
+  if (result.text === input.value) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  commit(result);
+  return true;
+}
+
 // Renamed and updated for consistency
-const processSequentialItemsInCategory = (category) => {
+const processSequentialItemsInCategory = (category, storage) => {
   if (!category || !category.items || category.items.length === 0) {
     return [];
   }
   
   // 使用ID确保唯一性，如果ID不存在则回退到名称 (与RandomPromptConfig.js一致)
   const storageKey = `category_item_position_${category.id || category.name}`; 
-  let currentPosition = parseInt(userStorage.getItem(storageKey), 10);
+  let currentPosition = parseInt(storage.getItem(storageKey), 10);
 
   // 如果localStorage没有，则使用类别配置的起始位置，若无则为0
   if (isNaN(currentPosition) || currentPosition === null) {
@@ -91,7 +128,7 @@ const processSequentialItemsInCategory = (category) => {
   }
   
   const nextPosition = (currentPosition + extractCount) % category.items.length;
-  userStorage.setItem(storageKey, nextPosition.toString());
+  storage.setItem(storageKey, nextPosition.toString());
   
   return result;
 };
@@ -102,7 +139,7 @@ const processSequentialItemsInCategory = (category) => {
  * @param {Object} randomPromptConfig - 随机提示词配置 { categories: [], collections: [] }
  * @returns {string} - 处理后的文本
  */
-export const processRandomPrompts = (text, randomPromptConfig) => {
+export const processRandomPrompts = (text, randomPromptConfig, storage = userStorage) => {
   if (!text || !randomPromptConfig || (!randomPromptConfig.categories && !randomPromptConfig.collections)) {
     return text;
   }
@@ -121,7 +158,7 @@ export const processRandomPrompts = (text, randomPromptConfig) => {
     
     let selectedItems;
     if (extractMode === 'sequential') {
-      selectedItems = processSequentialItemsInCategory(category);
+      selectedItems = processSequentialItemsInCategory(category, storage);
     } else { // random
       selectedItems = [...items]
         .sort(() => 0.5 - Math.random())
@@ -176,7 +213,7 @@ export const processRandomPrompts = (text, randomPromptConfig) => {
       if (categoryExtractMode === 'sequential') {
         // 使用ID确保唯一性，如果ID不存在则回退到名称 (与RandomPromptConfig.js一致)
         const storageKey = `collection_category_position_${collection.id || collection.name}`;
-        let currentCollectionCatPos = parseInt(userStorage.getItem(storageKey), 10);
+        let currentCollectionCatPos = parseInt(storage.getItem(storageKey), 10);
 
         // 如果localStorage没有，则使用集合配置的起始位置，若无则为0
         if (isNaN(currentCollectionCatPos) || currentCollectionCatPos === null) {
@@ -192,7 +229,7 @@ export const processRandomPrompts = (text, randomPromptConfig) => {
           categoriesToProcess.push(availableCategoriesInCollection[catIndex]);
         }
         const nextCollectionCatPos = (currentCollectionCatPos + numToPick) % availableCategoriesInCollection.length;
-        userStorage.setItem(storageKey, nextCollectionCatPos.toString());
+        storage.setItem(storageKey, nextCollectionCatPos.toString());
       } else { // random category extraction from collection
         categoriesToProcess = [...availableCategoriesInCollection]
           .sort(() => 0.5 - Math.random())
@@ -213,7 +250,7 @@ export const processRandomPrompts = (text, randomPromptConfig) => {
       
       let selectedItemsFromCategory;
       if (extractMode === 'sequential') {
-        selectedItemsFromCategory = processSequentialItemsInCategory(category);
+        selectedItemsFromCategory = processSequentialItemsInCategory(category, storage);
       } else { // random
         selectedItemsFromCategory = [...items]
           .sort(() => 0.5 - Math.random())
@@ -278,27 +315,34 @@ export const processRandomPrompts = (text, randomPromptConfig) => {
   return processedText;
 };
 
+// 只清除完整注释；未配对的标记沿用原有的纯文本行为。
+const removePromptComments = (text) => {
+  let activeText = '';
+  let offset = 0;
+  for (const { start, end } of getPromptCommentRanges(text)) {
+    activeText += text.slice(offset, start);
+    offset = end;
+  }
+  return (activeText + text.slice(offset)).trim();
+};
+
 /**
- * Extract the active (non-commented) content from a prompt
- * @param {string} text - The prompt text
+ * 提取生效提示词，移除注释并按需展开随机词条。
+ * @param {string} text - 编辑器原始提示词。
  * @param {Object} options - 可选参数
  * @param {boolean} options.processRandomPrompts - 是否处理随机提示词
  * @param {Object} options.randomPromptConfig - 随机提示词配置
- * @returns {string} - The active content without comments
+ * @returns {string} - 不含注释的生效提示词，不修改编辑器原文。
  */
 export const extractActiveContent = (text, options = {}) => {
   if (!text) return '';
   
-  let processedText = text.replace(/\/\*[\s\S]*?\*\//g, '').trim();
-  
-  if (options && options.processRandomPrompts && options.randomPromptConfig) {
-    // 确保在调用 processRandomPrompts 之前，randomPromptConfig 是有效的
-    if (options.randomPromptConfig.categories || options.randomPromptConfig.collections) {
-      processedText = processRandomPrompts(processedText, options.randomPromptConfig);
-    }
+  const activeText = removePromptComments(text);
+  if (options?.processRandomPrompts && options.randomPromptConfig) {
+    // 随机词条本身也可能带注释；展开后只清理注释，不再次抽取随机内容。
+    return removePromptComments(processRandomPrompts(activeText, options.randomPromptConfig, options.randomCursorStorage));
   }
-  
-  return processedText;
+  return activeText;
 };
 
 /**
@@ -312,25 +356,18 @@ export const formatPromptWithHighlighting = (text) => {
   
   const segments = [];
   let lastIndex = 0;
-  const commentRegex = /\/\*[\s\S]*?\*\//g;
+  const allMatches = getPromptCommentRanges(text).map(({ start, end }) => ({
+    start, end, text: text.slice(start, end), type: 'comment',
+  }));
+  // 注释优先于跨过注释边界的权重和随机语法。
+  const overlapsMark = (match) => allMatches.some(({ start, end, type }) =>
+    match.index < end && (match.index >= start || (type === 'comment' && match.index + match[0].length > start))
+  );
   let match;
-  const allMatches = [];
-  
-  while ((match = commentRegex.exec(text)) !== null) {
-    allMatches.push({
-      start: match.index,
-      end: match.index + match[0].length,
-      text: match[0],
-      type: 'comment'
-    });
-  }
-  
+
   const weightUpRegex = /\{([^{}]*)\}/g;
   while ((match = weightUpRegex.exec(text)) !== null) {
-    const isInComment = allMatches.some(
-      comment => comment.type === 'comment' && match.index >= comment.start && match.index < comment.end
-    );
-    if (!isInComment) {
+    if (!overlapsMark(match)) {
       allMatches.push({
         start: match.index,
         end: match.index + match[0].length,
@@ -342,10 +379,7 @@ export const formatPromptWithHighlighting = (text) => {
   
   const weightDownRegex = /\[([^\[\]]*)\]/g;
   while ((match = weightDownRegex.exec(text)) !== null) {
-    const isInOtherMark = allMatches.some(
-      mark => match.index >= mark.start && match.index < mark.end
-    );
-    if (!isInOtherMark) {
+    if (!overlapsMark(match)) {
       allMatches.push({
         start: match.index,
         end: match.index + match[0].length,
@@ -357,10 +391,7 @@ export const formatPromptWithHighlighting = (text) => {
   
   const numberWeightRegex = /(\d+(\.\d+)?)::(.*?)::/g;
   while ((match = numberWeightRegex.exec(text)) !== null) {
-    const isInOtherMark = allMatches.some(
-      mark => match.index >= mark.start && match.index < mark.end
-    );
-    if (!isInOtherMark) {
+    if (!overlapsMark(match)) {
       const weightValue = parseFloat(match[1]);
       const type = weightValue >= 1 ? 'weight-up' : 'weight-down';
       allMatches.push({

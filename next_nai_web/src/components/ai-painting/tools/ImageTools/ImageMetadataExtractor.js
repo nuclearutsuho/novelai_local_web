@@ -1,6 +1,7 @@
 const {
   normalizeExifText,
   parseMetadataCandidates,
+  parseMetadataDocument,
 } = require('./metadataParserCore');
 
 let pako;
@@ -32,8 +33,12 @@ try {
   console.warn('png-chunk-text 未安装，PNG tEXt 兜底解码不可用');
 }
 
+export const NOVELAI_STEALTH_KEYWORD = 'NovelAI Stealth';
+
 const PNG_TEXT_KEYWORDS = new Set([
   'Comment',
+  'Source',
+  'Software',
   'parameters',
   'UserComment',
   'ImageDescription',
@@ -42,6 +47,24 @@ const PNG_TEXT_KEYWORDS = new Set([
 ]);
 
 const decoderCache = new Map();
+const MAX_METADATA_BYTES = 4 * 1024 * 1024;
+
+// 文件大小无法约束压缩文本的展开量，同一轮读取使用共享预算。
+const createMetadataInflater = () => {
+  let remaining = MAX_METADATA_BYTES;
+  return (input) => {
+    const inflater = new pako.Inflate();
+    const collect = inflater.onData.bind(inflater);
+    inflater.onData = (chunk) => {
+      remaining -= chunk.byteLength;
+      if (remaining < 0) throw new RangeError('Image metadata exceeds the decompression limit');
+      collect(chunk);
+    };
+    inflater.push(input, true);
+    if (inflater.err || !inflater.result) throw new Error('Invalid compressed image metadata');
+    return inflater.result;
+  };
+};
 
 /**
  * 获取指定编码的 TextDecoder。
@@ -96,9 +119,10 @@ const readNullTerminatedString = (data, start = 0, encoding = 'latin1') => {
  * 解码 PNG iTXt 文本块。
  *
  * @param {Uint8Array} data PNG iTXt chunk 数据。
+ * @param {function} inflate 本次读取共用的限量解压函数。
  * @returns {{keyword:string,text:string}|null} 解码后的文本块。
  */
-const decodeITxtChunk = (data) => {
+const decodeITxtChunk = (data, inflate) => {
   const keyword = readNullTerminatedString(data, 0, 'latin1');
   if (!keyword.value || keyword.next + 2 > data.length) {
     return null;
@@ -115,7 +139,7 @@ const decodeITxtChunk = (data) => {
     if (!pako || compressionMethod !== 0) {
       return null;
     }
-    textBytes = pako.inflate(textBytes);
+    textBytes = inflate(textBytes);
   }
 
   return {
@@ -128,9 +152,10 @@ const decodeITxtChunk = (data) => {
  * 解码 PNG zTXt 文本块。
  *
  * @param {Uint8Array} data PNG zTXt chunk 数据。
+ * @param {function} inflate 本次读取共用的限量解压函数。
  * @returns {{keyword:string,text:string}|null} 解码后的文本块。
  */
-const decodeZTxtChunk = (data) => {
+const decodeZTxtChunk = (data, inflate) => {
   const keyword = readNullTerminatedString(data, 0, 'latin1');
   if (!keyword.value || keyword.next >= data.length || !pako) {
     return null;
@@ -141,7 +166,7 @@ const decodeZTxtChunk = (data) => {
     return null;
   }
 
-  const inflated = pako.inflate(data.slice(keyword.next + 1));
+  const inflated = inflate(data.slice(keyword.next + 1));
   return {
     keyword: keyword.value,
     text: decodeBytes(inflated, 'latin1'),
@@ -152,18 +177,19 @@ const decodeZTxtChunk = (data) => {
  * 解码 PNG 文本块。
  *
  * @param {{name:string,data:Uint8Array}} chunk PNG chunk。
+ * @param {function} inflate 本次读取共用的限量解压函数。
  * @returns {{keyword:string,text:string}|null} 解码后的文本块。
  */
-const decodePngTextChunk = (chunk) => {
+const decodePngTextChunk = (chunk, inflate) => {
   try {
     if (chunk.name === 'tEXt') {
       return pngChunkText ? pngChunkText.decode(chunk.data) : null;
     }
     if (chunk.name === 'iTXt') {
-      return decodeITxtChunk(chunk.data);
+      return decodeITxtChunk(chunk.data, inflate);
     }
     if (chunk.name === 'zTXt') {
-      return decodeZTxtChunk(chunk.data);
+      return decodeZTxtChunk(chunk.data, inflate);
     }
   } catch (error) {
     console.warn(`PNG ${chunk.name} 文本块解码失败:`, error);
@@ -185,17 +211,27 @@ const extractPngChunkCandidates = async (file) => {
 
   try {
     const buf = await file.arrayBuffer();
+    const view = new DataView(buf);
+    // 先验证各块确实落在文件内，避免第三方解析器按伪造的长度分配内存。
+    for (let offset = 8; offset < view.byteLength;) {
+      if (offset + 12 > view.byteLength) return [];
+      const end = offset + 12 + view.getUint32(offset);
+      if (end > view.byteLength) return [];
+      if (view.getUint32(offset + 4) === 0x49454e44) break;
+      offset = end;
+    }
     const chunks = extractChunks(new Uint8Array(buf));
+    const inflate = createMetadataInflater();
 
     return chunks
       .filter((chunk) => ['tEXt', 'iTXt', 'zTXt'].includes(chunk.name))
-      .map(decodePngTextChunk)
+      .map((chunk) => decodePngTextChunk(chunk, inflate))
       .filter(Boolean)
       .map((chunk) => ({
-        keyword: chunk.keyword,
+        keyword: chunk.keyword === NOVELAI_STEALTH_KEYWORD ? 'Comment' : chunk.keyword,
         text: chunk.text,
         source: `png:${chunk.keyword}`,
-        weight: chunk.keyword === 'Comment' ? 25 : 10,
+        weight: chunk.keyword === NOVELAI_STEALTH_KEYWORD ? 45 : chunk.keyword === 'Comment' ? 25 : 10,
       }));
   } catch (error) {
     console.warn('PNG 文本块兜底提取失败:', error);
@@ -261,7 +297,8 @@ const collectGroupCandidates = (group, source, baseWeight) => {
 
     extractTextsFromTag(tag).forEach((text) => {
       candidates.push({
-        keyword: keyword.replace(/\s*\(.+\)\s*$/, ''),
+        // NovelAI 的 JPEG 使用 EXIF Software 保存 PNG Source 中的模型名称。
+        keyword: source === 'exif' && keyword === 'Software' ? 'Source' : keyword.replace(/\s*\(.+\)\s*$/, ''),
         text,
         source: `${source}:${keyword}`,
         weight: baseWeight,
@@ -275,16 +312,20 @@ const collectGroupCandidates = (group, source, baseWeight) => {
 /**
  * 使用 ExifReader 读取标准 PNG/EXIF/XMP 元数据。
  *
- * @param {File} file 图像文件。
+ * @param {File|ArrayBuffer} file 图像文件或原始字节。
  * @returns {Promise<Array<{keyword:string,text:string,source:string,weight:number}>>} 候选元数据。
  */
-const extractExifReaderCandidates = async (file) => {
+export const extractExifReaderCandidates = async (file) => {
   if (!ExifReader) {
     return [];
   }
 
   try {
-    const tags = await ExifReader.load(file, { expanded: true, async: true });
+    const inflate = createMetadataInflater();
+    const tags = await ExifReader.load(file, {
+      expanded: true, async: true,
+      decompress: { maxDecompressedSize: MAX_METADATA_BYTES, deflate: async (input) => inflate(input) },
+    });
 
     return [
       ...collectGroupCandidates(tags.pngText, 'pngText', 35),
@@ -303,52 +344,38 @@ const extractExifReaderCandidates = async (file) => {
 };
 
 /**
- * 从 bit 流中读取 NovelAI stealth 数据。
+ * 按 NovelAI 官方脚本的 alpha.T 顺序读取隐写生成参数。
+ * @param {ImageData} imageData 行优先的原始 RGBA 像素。
+ * @returns {object|null} 完整的隐写 JSON，未检测到时为 null。
  */
-class BitDataReader {
-  /**
-   * @param {Array<number>} data LSB bit 列表。
-   */
-  constructor(data) {
-    this.data = data;
-    this.index = 0;
-  }
-
-  /**
-   * 读取一个字节。
-   *
-   * @returns {number} 读取到的字节。
-   */
-  readByte() {
+export function readStealthMetadata({ data, width, height }) {
+  const magic = 'stealth_pngcomp';
+  const availableBytes = Math.floor(width * height / 8);
+  if (availableBytes < magic.length + 4) return null;
+  let x = 0, y = 0;
+  const readByte = () => {
     let byte = 0;
-    for (let index = 0; index < 8; index += 1) {
-      byte |= (this.data[this.index++] || 0) << (7 - index);
+    for (let bit = 0; bit < 8; bit++) {
+      byte = (byte << 1) | (data[(y * width + x) * 4 + 3] & 1);
+      if (++y === height) { y = 0; x++; }
     }
     return byte;
+  };
+  for (let i = 0; i < magic.length; i++) {
+    if (readByte() !== magic.charCodeAt(i)) return null;
   }
+  let bitLength = 0;
+  for (let i = 0; i < 4; i++) bitLength = bitLength * 256 + readByte();
+  const byteLength = bitLength / 8;
+  if (!Number.isInteger(byteLength) || byteLength <= 0 || byteLength > availableBytes - magic.length - 4) return null;
 
-  /**
-   * 读取指定数量的字节。
-   *
-   * @param {number} count 字节数。
-   * @returns {Array<number>} 字节数组。
-   */
-  readBytes(count) {
-    const bytes = [];
-    for (let index = 0; index < count; index += 1) {
-      bytes.push(this.readByte());
-    }
-    return bytes;
-  }
-
-  /**
-   * 按大端读取无符号 32 位整数。
-   *
-   * @returns {number} 读取到的整数。
-   */
-  readUint32() {
-    const bytes = this.readBytes(4);
-    return new DataView(new Uint8Array(bytes).buffer).getUint32(0, false);
+  try {
+    const gzipData = new Uint8Array(byteLength);
+    for (let i = 0; i < byteLength; i++) gzipData[i] = readByte();
+    return JSON.parse(decodeBytes(createMetadataInflater()(gzipData), 'utf-8'));
+  } catch (error) {
+    console.warn('NovelAI stealth 元数据读取失败:', error);
+    return null;
   }
 }
 
@@ -374,32 +401,7 @@ const extractStealthMetadata = async (dataUrl) => {
     canvas.height = img.height;
     ctx.drawImage(img, 0, 0);
 
-    const imageData = ctx.getImageData(0, 0, img.width, img.height);
-    const lowestBits = [];
-
-    // NovelAI 官方脚本按 alpha.T 顺序打包；外层 x、内层 y 与该顺序一致。
-    for (let x = 0; x < img.width; x += 1) {
-      for (let y = 0; y < img.height; y += 1) {
-        const pixelIndex = (y * img.width + x) * 4;
-        lowestBits.push(imageData.data[pixelIndex + 3] & 1);
-      }
-    }
-
-    const magic = 'stealth_pngcomp';
-    const reader = new BitDataReader(lowestBits);
-    const magicString = String.fromCharCode(...reader.readBytes(magic.length));
-    if (magicString !== magic) {
-      return null;
-    }
-
-    const byteLength = reader.readUint32() / 8;
-    if (!Number.isInteger(byteLength) || byteLength <= 0) {
-      return null;
-    }
-
-    const gzipData = new Uint8Array(reader.readBytes(byteLength));
-    const jsonString = decodeBytes(pako.ungzip(gzipData), 'utf-8');
-    return JSON.parse(jsonString);
+    return readStealthMetadata(ctx.getImageData(0, 0, img.width, img.height));
   } catch (error) {
     console.warn('NovelAI stealth 元数据读取失败:', error);
     return null;
@@ -411,9 +413,10 @@ const extractStealthMetadata = async (dataUrl) => {
  *
  * @param {File} file 图像文件。
  * @param {string} dataUrl 图像 data URL，用于读取 stealth alpha 数据。
- * @returns {Promise<object|null>} 可应用到 UI 的参数对象，未识别时返回 null。
+ * @param {boolean} asFields 是否按原字段名返回，供元数据编辑器使用。
+ * @returns {Promise<object|null>} 原字段或可应用的生成参数；未识别到生成参数时返回 null。
  */
-export const extractImageMetadata = async (file, dataUrl) => {
+export const extractImageMetadata = async (file, dataUrl, asFields = false) => {
   if (!file) {
     return null;
   }
@@ -433,5 +436,5 @@ export const extractImageMetadata = async (file, dataUrl) => {
     });
   }
 
-  return parseMetadataCandidates(candidates);
+  return asFields ? parseMetadataDocument(candidates) : parseMetadataCandidates(candidates);
 };

@@ -7,6 +7,7 @@ import React from 'react';
 import * as v5Params from './utils/novelAIV5Params.mjs';
 import * as referenceParams from './utils/novelAIReferenceParams.mjs';
 import * as promptTokenizer from './PromptEditor/novelAIImageTokenizer.mjs';
+import * as generationOptions from './utils/generationOptions.js';
 import * as parameterMapping from './utils/parameterMapping.js';
 import * as versionWorkspace from './utils/versionWorkspace.mjs';
 
@@ -83,6 +84,8 @@ function createPanel(overrides = {}, cached = {}, { isStudio = false } = {}) {
     '@mui/material': new Proxy({}, { get: (_target, name) => name === 'useTheme' ? () => theme : name }),
     '@mui/icons-material': new Proxy({}, { get: (_target, name) => name }),
     './utils/modelUtils': modelUtils,
+    './utils/generationOptions': generationOptions,
+    './utils/novelAIReferenceParams.mjs': referenceParams,
     './utils/parameterMapping': parameterMapping,
     './utils/versionWorkspace.mjs': versionWorkspace,
     './PromptEditor/novelAIImageTokenizer.mjs': promptTokenizer,
@@ -98,6 +101,7 @@ function createPanel(overrides = {}, cached = {}, { isStudio = false } = {}) {
     }, currentStorageScope: () => '' },
     '@/i18n/I18nProvider': { useI18n: () => ({ t: (key) => key }) },
   };
+  dependencies.react.useLayoutEffect = dependencies.react.useEffect;
   const imports = new Proxy(dependencies, { get: (target, key) => target[key] || new Proxy(
     { __esModule: true, default: key }, { get: (value, name) => value[name] ?? name },
   ) });

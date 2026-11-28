@@ -47,6 +47,7 @@ import {
   Settings as SettingsIcon,
   Warning as WarningIcon,
 } from '@mui/icons-material';
+import { syncDownloadSettings } from '@/utils/downloadSettings.mjs';
 import AIPaintingPage from '@/components/ai-painting/AIPaintingPage';
 import PaintingModeNavigation from '@/components/ai-painting/PaintingModeNavigation';
 import SettingsPage from '@/components/settings/SettingsPage';
@@ -180,7 +181,8 @@ export default function MainPage() {
         const snapshot = session.account_snapshot || (await apiClient.getAccount()).account_snapshot;
         if (!active) return;
         applyAccountSnapshot(snapshot);
-        setAuthChecking(false);
+        await syncDownloadSettings(apiClient, () => active && !leavingSession.current).catch(() => {});
+        if (active && !leavingSession.current) setAuthChecking(false);
       } catch (requestError) {
         if (!active) return;
         if (requestError?.status === 401 || requestError?.status === 403) router.replace('/login');

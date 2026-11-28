@@ -70,6 +70,7 @@ export const calculateNovelAIImageCost = ({
 export const estimateNovelAIGenerationCost = ({
   subscriptionActive = false,
   useUpscaleCredits = false,
+  referenceCount = 0,
   batchSize = 1,
   ...imageOptions
 }) => {
@@ -86,9 +87,9 @@ export const estimateNovelAIGenerationCost = ({
     };
   }
 
-  // 本地版按官方账户快照判断：有效订阅的普通小图不扣 Anlas，大图仍按公式计费。
+  // 本地版按官方账户快照判断：调用方按独立账号的 Opus 资格计算基础费，精确参考附加费单列。
   const subscriptionFree = subscriptionActive === true && useUpscaleCredits !== true;
-  const perImage = subscriptionFree ? 0 : rawPerImage;
+  const perImage = (subscriptionFree ? 0 : rawPerImage) + referenceCount * 5;
 
   return {
     rawPerImage,

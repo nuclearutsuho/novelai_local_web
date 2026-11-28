@@ -1,3 +1,5 @@
+import { getDirectorReferenceCount, isNovelAIDirectorReferenceModel } from './novelAIReferenceParams.mjs';
+
 // Studio 的免费规格与最终扣费不同：调度、参考附加费及额度由服务器决定。
 const remaining = value => value === null ? '不限额' : Number.isFinite(value) ? String(Math.max(0, value)) : '待确认';
 const quotaText = quota => `今日 ${remaining(quota?.daily_remaining)} · 本期 ${remaining(quota?.monthly_remaining)}`;
@@ -29,9 +31,9 @@ export function describeStudioUsage(snapshot, params) {
   const valid = pixels > 0 && Number.isFinite(pixels) && steps > 0 && Number.isFinite(steps);
   // 与 Studio creation_policy 的免费规格边界一致；不是对最终 Anlas 消耗的报价。
   const free = valid && pixels <= 1024 * 1024 && steps <= 28;
-  // 与实际请求一致：V5 不发送参考，精准参考优先，V4 Vibe 最多发送 4 项。
-  const preciseSupported = ['nai-diffusion-4-5-full', 'nai-diffusion-4-5-curated'].includes(params.model);
-  const preciseCount = preciseSupported ? Math.min(12, params.director_reference_images_cached?.length || 0) : 0;
+  // 与实际请求使用同一模型和启用参考数；V4 Vibe 最多发送 4 项。
+  const preciseSupported = isNovelAIDirectorReferenceModel(params.model, Boolean(params.imageToImage?.mask));
+  const preciseCount = preciseSupported ? getDirectorReferenceCount(params) : 0;
   const v4 = /^nai-diffusion-4/.test(params.model || '');
   const vibeCount = v5 || preciseCount ? 0 : v4
     ? (params.vibeTransfer?.use_v4_vibe ? Math.min(4, params.vibeTransfer.reference_image_multiple?.length || 0) : 0)

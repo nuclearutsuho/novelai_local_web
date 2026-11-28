@@ -1,5 +1,6 @@
 "use client";
-import { userStorage } from '@/utils/userStorage.mjs';
+import { DEFAULT_DOWNLOAD_SETTINGS, publishDownloadSettings, resolveDownloadSettings } from '@/utils/downloadSettings.mjs';
+import { currentStorageScope, userStorage } from '@/utils/userStorage.mjs';
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -78,8 +79,7 @@ export default function SettingsPage({ pages = [], active = true, sectionRequest
   const [imageSettings, setImageSettings] = useState(() => ({
     outputDirectory: '',
     inspirationSource: 'default',
-    fileNamePrefix: userStorage.getItem('fileNamePrefix') || 'AI_Image',
-    namingMethod: userStorage.getItem('namingMethod') || 'seed',
+    ...resolveDownloadSettings(),
   }));
   const [savedImages, setSavedImages] = useState(imageSettings);
   const [savedPageColors, setSavedPageColors] = useState(pageColors);
@@ -93,13 +93,14 @@ export default function SettingsPage({ pages = [], active = true, sectionRequest
 
   useEffect(() => {
     let cancelled = false;
+    const owner = currentStorageScope();
     setLoadError(false);
     apiClient.getLocalSettings().then((settings) => {
-      if (cancelled) return;
+      if (cancelled || currentStorageScope() !== owner) return;
       // 后端保存值是跨浏览器的持久配置；旧浏览器缓存只补没有保存过的字段。
       for (const [key, value] of Object.entries(settings)) {
         if (desktopPreferences && key === 'themeMode' && userStorage.getItem(key)) continue;
-        if (key.startsWith('theme') || ['animationEnabled', 'animationSpeed', 'fileNamePrefix', 'namingMethod'].includes(key)) {
+        if (key.startsWith('theme') || ['animationEnabled', 'animationSpeed'].includes(key)) {
           userStorage.setItem(key, String(value));
         }
       }
@@ -107,17 +108,17 @@ export default function SettingsPage({ pages = [], active = true, sectionRequest
       for (const [id, color] of Object.entries(colors)) userStorage.setItem(getPageColorStorageKey(id), color);
       const images = { ...initialState.current.imageSettings };
       for (const key of Object.keys(images)) if (settings[key] !== undefined) images[key] = settings[key];
-      if (images.namingMethod === 'datetime') images.namingMethod = 'localDateTime';
+      Object.assign(images, resolveDownloadSettings(settings));
       setPageColors(colors); setSavedPageColors(colors);
       setImageSettings(images); setSavedImages(images);
       if (!desktopPreferences && settings.locale) setLocale(settings.locale);
       reloadFromStorage();
       window.dispatchEvent(new CustomEvent('themeUpdate', { detail: { pageColors: colors } }));
-      window.dispatchEvent(new CustomEvent('imageSettingsUpdate', { detail: images }));
+      publishDownloadSettings(resolveDownloadSettings(images));
       setLoaded(true);
     }).catch(() => { if (!cancelled) setLoadError(true); });
     return () => { cancelled = true; };
-  }, [reloadFromStorage, setLocale, loadAttempt]);
+  }, [reloadFromStorage, setLocale, loadAttempt, desktopPreferences]);
 
   useEffect(() => {
     const updateSource = (event) => {
@@ -166,6 +167,7 @@ export default function SettingsPage({ pages = [], active = true, sectionRequest
   }, [sectionRequest]);
 
   const saveSettings = async () => {
+    const owner = currentStorageScope();
     setSaving(true);
     try {
       const settings = { themeMode: mode, pageColors, locale, animationEnabled, animationSpeed, ...imageSettings };
@@ -178,6 +180,7 @@ export default function SettingsPage({ pages = [], active = true, sectionRequest
       }
       // 先确认后端保存成功，失败时保留草稿，避免页面误报已保存。
       await apiClient.saveLocalSettings(settings);
+      if (currentStorageScope() !== owner) return;
       userStorage.setItem('themeMode', mode);
       for (const colorMode of ['light', 'dark']) {
         const suffix = colorMode === 'light' ? 'Light' : 'Dark';
@@ -189,14 +192,14 @@ export default function SettingsPage({ pages = [], active = true, sectionRequest
       Object.entries(pageColors).forEach(([id, color]) => userStorage.setItem(getPageColorStorageKey(id), color));
       userStorage.setItem('animationEnabled', String(animationEnabled));
       userStorage.setItem('animationSpeed', String(animationSpeed));
-      Object.entries(imageSettings).forEach(([key, value]) => userStorage.setItem(key, String(value)));
+      userStorage.setItem('inspirationSource', imageSettings.inspirationSource);
       // 后端输出和浏览器下载继续共用现有命名字段。
       const downloadSettings = { ...imageSettings, fileNameSuffix: '', randomStringLength: 8, includeDateInName: false, dateFormat: 'yyyyMMdd_HHmmss' };
       for (const key of ['fileNameSuffix', 'randomStringLength', 'includeDateInName', 'dateFormat']) {
         userStorage.setItem(key, String(downloadSettings[key]));
       }
       window.dispatchEvent(new CustomEvent('themeUpdate', { detail: { ...themeSettings, pageColors } }));
-      window.dispatchEvent(new CustomEvent('imageSettingsUpdate', { detail: downloadSettings }));
+      publishDownloadSettings(resolveDownloadSettings(downloadSettings));
       window.dispatchEvent(new CustomEvent('novelai:gallery-source', { detail: imageSettings.inspirationSource }));
       setThemeDraft(null);
       setSavedImages(imageSettings);
@@ -212,7 +215,7 @@ export default function SettingsPage({ pages = [], active = true, sectionRequest
   const resetSettings = () => {
     setThemeDraft(DEFAULT_THEME_SETTINGS);
     setPageColors(Object.fromEntries(pages.map((page) => [page.id, PAGE_COLOR_DEFAULTS[page.id] || page.color])));
-    setImageSettings({ ...imageSettings, fileNamePrefix: 'AI_Image', namingMethod: 'seed' });
+    setImageSettings({ ...imageSettings, ...DEFAULT_DOWNLOAD_SETTINGS });
     setSnackbar({ severity: 'info', message: t('settings.resetMessage') });
   };
 
@@ -369,17 +372,21 @@ export default function SettingsPage({ pages = [], active = true, sectionRequest
 
           {section === 'gallery' && <Stack spacing={2.5}>
             <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 2 }}>
-              <TextField fullWidth size="small" label={t('librarySettings.outputDirectory')}
+              {chooseDirectory && <TextField fullWidth size="small" label={t('librarySettings.outputDirectory')}
                 value={imageSettings.outputDirectory}
                 onChange={(event) => setImageSettings({ ...imageSettings, outputDirectory: event.target.value })}
-                helperText={t('librarySettings.outputHint')} sx={{ mb: 2 }} />
+                helperText={t('librarySettings.outputHint')} sx={{ mb: 2 }} />}
               {chooseDirectory && <Button startIcon={<FolderOpenOutlined />} onClick={async () => {
                 const path = await chooseDirectory();
                 if (path) setImageSettings(current => ({ ...current, outputDirectory: path }));
               }} sx={{ mb: 2 }}>{locale === 'zh-CN' ? '选择本机文件夹' : 'Choose folder on this PC'}</Button>}
               <GallerySourceSelect value={imageSettings.inspirationSource} hosted
                 onChange={(value) => setImageSettings({ ...imageSettings, inspirationSource: value })} />
-              <Alert severity="info" sx={{ mt: 2 }}>{t('librarySettings.localOnly')}</Alert>
+              <FormControlLabel sx={{ mt: 2 }}
+                control={<Switch checked={imageSettings.autoSaveEnabled}
+                  onChange={(_, checked) => setImageSettings(current => ({ ...current, autoSaveEnabled: checked }))} />}
+                label={t('settings.autoSaveEnabled')} />
+              <Typography variant="body2" color="text.secondary">{t('settings.browserDownloadHelp')}</Typography>
             </Paper>
             <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 2 }}>
               <Typography variant="subtitle1">{t('settings.filenameRules')}</Typography>

@@ -10,6 +10,8 @@ import {
   sanitizeNovelAIV5GenerationParams,
   sanitizeNovelAIReferenceParams,
 } from '../utils/modelUtils';
+import { getDirectorReferenceCount, getReferenceCapabilityError } from '../utils/novelAIReferenceParams.mjs';
+import { extractActiveContent } from '../PromptEditor/promptUtils.js';
 import { buildNovelAIImageRequestParams } from '../utils/novelAIRequestParams.mjs';
 import {
   createGenerationFailure,
@@ -31,13 +33,16 @@ const extractBase64FromDataUrl = (dataUrl) => {
  */
 function buildGenerationRequest(params) {
   const requestBody = buildNovelAIImageRequestParams(params, !isV4Model(params.model));
+  // 图库复用和手动版本也走这个出口，只过滤提交给生成器的字段。
+  requestBody.positivePrompt = extractActiveContent(requestBody.positivePrompt);
+  requestBody.negativePrompt = extractActiveContent(requestBody.negativePrompt);
 
   if (
-    isNovelAIDirectorReferenceModel(params.model)
-    && Array.isArray(params.director_reference_images_cached)
-    && params.director_reference_images_cached.length > 0
+    !params.image_tool && !params.imageToImage?.directorTools?.active
+    && isNovelAIDirectorReferenceModel(params.model, Boolean(params.imageToImage?.mask))
+    && getDirectorReferenceCount(params) > 0
   ) {
-    requestBody.director_reference_images_cached = params.director_reference_images_cached.map((image) => ({
+    requestBody.director_reference_images_cached = (params.director_reference_images_cached?.length ? params.director_reference_images_cached : params.director_reference_images.map(data => ({ data }))).map((image) => ({
       cache_secret_key: image.cache_secret_key,
       data: image.data,
     }));
@@ -48,9 +53,18 @@ function buildGenerationRequest(params) {
   }
 
   if (params.characterControl?.enabledCharacterCount > 0) {
-    requestBody.characterPrompts = params.characterControl.characterPrompts || [];
-    requestBody.v4_prompt_char_captions = params.characterControl.v4_prompt_char_captions || [];
-    requestBody.v4_negative_prompt_char_captions = params.characterControl.v4_negative_prompt_char_captions || [];
+    requestBody.characterPrompts = (params.characterControl.characterPrompts || []).map((character) => {
+      const activeCharacter = { ...character };
+      for (const field of ['prompt', 'uc']) {
+        if (field in activeCharacter) activeCharacter[field] = extractActiveContent(activeCharacter[field]);
+      }
+      return activeCharacter;
+    });
+    for (const field of ['v4_prompt_char_captions', 'v4_negative_prompt_char_captions']) {
+      requestBody[field] = (params.characterControl[field] || []).map((caption) => ({
+        ...caption, char_caption: extractActiveContent(caption.char_caption),
+      }));
+    }
     requestBody.use_coords = params.characterControl.use_coords !== undefined
       ? params.characterControl.use_coords
       : Boolean(params.characterControl.aiDecidePosition);
@@ -86,11 +100,12 @@ function buildGenerationRequest(params) {
       requestBody.req_type = directorTools.tool;
       if (directorTools.tool === 'emotion') {
         const toolParams = directorTools.params || {};
-        requestBody.prompt = `${toolParams.emotion || ''}${toolParams.prompt ? `;; ${toolParams.prompt}` : ''}`;
+        const prompt = extractActiveContent(toolParams.prompt);
+        requestBody.prompt = `${toolParams.emotion || ''}${prompt ? `;; ${prompt}` : ''}`;
         if (toolParams.defry !== undefined) requestBody.defry = toolParams.defry;
       } else if (directorTools.tool === 'colorize') {
         const toolParams = directorTools.params || {};
-        requestBody.prompt = toolParams.prompt || '';
+        requestBody.prompt = extractActiveContent(toolParams.prompt);
         if (toolParams.intensity !== undefined) requestBody.defry = toolParams.intensity;
       }
     }
@@ -122,6 +137,17 @@ function buildGenerationRequest(params) {
  * @returns {Promise<object>} 原生成上下文可直接消费的结果。
  */
 const generateImage = async (requestParams, onProgress = () => {}, checkOwner = () => {}) => {
+  if (!requestParams.image_tool && !requestParams.imageToImage?.directorTools?.active) {
+    const referenceCount = getDirectorReferenceCount(requestParams);
+    if (referenceCount > 12) return createGenerationFailure(GENERATION_ERROR_CODES.NOVELAI_REFERENCE_LIMIT_EXCEEDED);
+    const capabilityError = requestParams.referenceCapabilityError || getReferenceCapabilityError({
+      model: requestParams.model, inpaint: Boolean(requestParams.imageToImage?.mask || requestParams.mask),
+      hasReferences: referenceCount > 0,
+      hasVibes: Boolean(requestParams.vibeTransfer?.images?.length || requestParams.vibeTransfer?.reference_image_multiple?.length
+        || requestParams.reference_image_multiple?.length || requestParams.reference_image),
+    });
+    if (capabilityError) return createGenerationFailure(capabilityError, { category: 'parameter' });
+  }
   const cfg = Number(requestParams.guidanceScale ?? 5);
   // 老草稿或外部 PNG 也可能带入超范围值；拒绝提交，不让旧后端静默截断。
   if (!Number.isFinite(cfg) || cfg < 0 || cfg > 10) {

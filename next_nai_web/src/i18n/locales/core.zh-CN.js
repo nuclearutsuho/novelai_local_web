@@ -279,6 +279,8 @@ const messages = {
     "transitionSpeed": "界面过渡速度 {speed}ms",
     "imageSettings": "图像设置",
     "downloadImage": "图像保存",
+    "autoSaveEnabled": "生成完成后自动下载",
+    "browserDownloadHelp": "文件保存到浏览器的下载目录；批量下载可能需要在浏览器中允许下载多个文件。",
     "downloadSharedRule": "保存生成图片和手动下载使用以下文件名规则。",
     "autoDownload": "自动下载到浏览器",
     "autoDownloadHint": "生成完成后触发浏览器下载，可与保存到画廊同时开启。保存位置由浏览器设置决定；批量生成时可能需要允许多个文件下载。更改后请保存设置。",
@@ -309,7 +311,7 @@ const messages = {
       },
       "gallery": {
         "title": "画廊与保存",
-        "description": "管理本机输出目录、灵感来源和文件名规则。"
+        "description": "选择灵感来源，设置自动下载和文件名。"
       }
     },
     "colorSchemes": "配色方案",

@@ -1670,12 +1670,12 @@ def create_app(
     @app.put("/api/local/settings")
     @session_required(csrf=True)
     def put_settings() -> Response:
-        """原子替换本地设置对象。"""
+        """原子更新提交的设置字段，保留其他设置。"""
 
         settings = _request_json().get("settings")
         if not isinstance(settings, dict):
             raise ApiError("settings must be a JSON object.")
-        saved = _request_local_store().write("settings", settings)
+        saved = _request_local_store().mutate("settings", lambda current: {**current, **settings})
         _log_local_json("write", "settings", saved)
         return jsonify({"settings": saved})
 

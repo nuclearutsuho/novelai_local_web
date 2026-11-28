@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import apiClient from '@/utils/ApiClient';
-import { getPromptTagRange, insertPromptTag } from './promptTagCompletion.mjs';
+import { getPromptTagRange, insertPromptTag, isPromptTagQueryReady } from './promptTagCompletion.mjs';
 
 /**
  * 按 textarea 的真实排版定位光标，供悬浮菜单使用；镜像仅用于测量，不参与编辑。
@@ -74,7 +74,7 @@ export default function usePromptSuggestions({ value, onChange, inputRef, enable
       return;
     }
     const range = getPromptTagRange(input.value, input.selectionStart, input.selectionEnd);
-    if (!range || (!/\p{Script=Han}/u.test(range.query) && !/[a-z0-9].*[a-z0-9]/i.test(range.query))) {
+    if (!range || !isPromptTagQueryReady(range.query)) {
       close();
       return;
     }

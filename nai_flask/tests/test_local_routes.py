@@ -133,3 +133,16 @@ def test_note_titles_are_unique_and_import_replaces_atomically(client):
     assert [note["title"] for note in client.get(
         "/api/local/notes"
     ).get_json()["notes"]] == ["import-a", "import-b"]
+
+
+def test_download_preferences_save_reset_and_survive_other_partial_updates(client):
+    csrf = login(client)
+    url = "/api/local/settings"
+    def save(**settings):
+        return client.put(url, headers=headers(csrf), json={"settings": settings}).get_json()["settings"]
+    assert save(autoSaveEnabled=True, namingMethod="datetime", fileNamePrefix="Fixture")["autoSaveEnabled"] is True
+    assert save(inspirationSource="default")["autoSaveEnabled"] is True
+    assert save(autoSaveEnabled=False)["inspirationSource"] == "default"
+    assert client.get(url).get_json()["settings"] == {
+        "autoSaveEnabled": False, "namingMethod": "datetime", "fileNamePrefix": "Fixture", "inspirationSource": "default",
+    }

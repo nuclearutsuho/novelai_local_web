@@ -1,3 +1,8 @@
+// 已提交的汉字从一个字起触发；英文、拼音及斜杠别名沿用两个字母或数字的门槛。
+export function isPromptTagQueryReady(query) {
+  return /\p{Script=Han}/u.test(query) || /[a-z0-9].*[a-z0-9]/i.test(query);
+}
+
 /**
  * 找出当前逗号或换行分段里的标签，保留空白、权重包装及后续文本。
  * @param {string} text 编辑器的完整文本。
